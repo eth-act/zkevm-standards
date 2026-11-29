@@ -39,6 +39,40 @@ theorem read_register_value {r : Register} (state : MState) (value : RegisterTyp
   simp only [stored]
   rfl
 
+/-- The generated halt primitive commits its outcome in the halt register. -/
+theorem halt_with_updates_halt_only (state : MState) (outcome : zkvm_outcome)
+    (running : state.regs.get? Register.zkvm_halt = some none) :
+    (zkvm_halt_with outcome).run state =
+      .ok () {state with regs := state.regs.insert Register.zkvm_halt (some outcome)} := by
+  unfold zkvm_halt_with
+  rw [EStateM.run_bind, read_register_value (r := Register.zkvm_halt) state none running]
+  rfl
+
+/-- A second halt attempt leaves the existing terminal state intact. -/
+theorem halt_with_cannot_overwrite (state : MState) (old new : zkvm_outcome)
+    (finished : state.regs.get? Register.zkvm_halt = some (some old)) :
+    ∃ reason, (zkvm_halt_with new).run state = .error reason state := by
+  unfold zkvm_halt_with
+  rw [EStateM.run_bind, read_register_value (r := Register.zkvm_halt) state (some old) finished]
+  exact ⟨_, rfl⟩
+
+/-- An inaccessible host byte reaches a concrete guest fault with the public
+output intact for every remaining fuel budget. -/
+theorem host_fault_is_terminal (state : MState) (fuel : Nat)
+    (running : state.regs.get? Register.zkvm_halt = some none) :
+    ∃ final, (zkvm_host_fault ()).run state = .ok () final ∧
+      runFinal fuel final = (⟨.fault, output state⟩, final) := by
+  let fault := zkvm_outcome.ZKVM_Fault ()
+  let final := {state with regs := state.regs.insert Register.zkvm_halt (some fault)}
+  refine ⟨final, halt_with_updates_halt_only state fault running, ?_⟩
+  have halted : haltOf final = some fault := by
+    simp only [final, haltOf, regOr, Std.ExtDHashMap.get?_insert_self]
+  have different : (Register.zkvm_halt == Register.zkvm_output_rev) = false := rfl
+  have sameOutput : output final = output state := by
+    simp only [output, outputRev, regOr, final, Std.ExtDHashMap.get?_insert,
+      different, Bool.false_eq_true, dite_false]
+  cases fuel <;> simp only [runFinal, halted, sameOutput, Outcome.ofHalt, fault]
+
 theorem exit_matches_c_int (state : MState) (a0 : BitVec 64)
     (running : state.regs.get? Register.zkvm_halt = some none) :
     let code := a0.truncate 32
@@ -47,10 +81,8 @@ theorem exit_matches_c_int (state : MState) (a0 : BitVec 64)
       .ok ((), {state with regs := state.regs.insert Register.zkvm_halt (some halted)}) := by
   intro code halted
   rw [exit_hook_selects_c_int]
-  unfold zkvm_halt_with runM
-  rw [EStateM.run_bind, read_register_value (r := Register.zkvm_halt) state none running]
-  rfl
-
+  unfold runM
+  rw [halt_with_updates_halt_only state halted running]
 
 theorem private_exit_hook_halts (state : MState) (a0 : BitVec 64)
     (readArg : (rX (regno.Regno 10)).run state = .ok a0 state)

@@ -100,3 +100,7 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.memmove_empty_only_returns
 #audit_proof ZkvmRef.memset_empty_only_returns
 #audit_proof ZkvmRef.memcmp_empty_sets_zero_return
+#audit_proof ZkvmRef.halt_with_updates_halt_only
+#audit_proof ZkvmRef.halt_with_cannot_overwrite
+#audit_proof ZkvmRef.host_fault_is_terminal
+#audit_proof ZkvmRef.failed_stub_fetch_uses_instruction_step
