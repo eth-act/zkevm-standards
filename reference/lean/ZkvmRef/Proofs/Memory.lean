@@ -190,4 +190,35 @@ theorem profile_accepts_well_formed (p : MemoryProfile) (well : ProfileWellForme
             inputClear, stackClear, apart, stackEmpty, guardStart, guardInside, guardClear,
             LeanRV64DExecutable.Functions.not] <;> rfl
 
+
+/-- Only the canonical ELF X and RX regions grant execution. No region grants
+both write and execute, and the PMA conversion preserves both endpoints. -/
+theorem pma_region_permissions (r : zkvm_region) :
+    let region := zkvm_pma_region r
+    region.base = r.base ∧ region.size = r.size ∧
+      (region.attributes.readable = true ↔ r.perm ≠ .ZKVM_PERM_X) ∧
+      (region.attributes.writable = true ↔ r.perm = .ZKVM_PERM_RW) ∧
+      (region.attributes.executable = true ↔ r.perm = .ZKVM_PERM_X ∨ r.perm = .ZKVM_PERM_RX) := by
+  cases r with
+  | mk base size perm => cases perm <;> simp [zkvm_pma_region]
+
+theorem host_range_no_wrap (a : BitVec 64) (n : Int) :
+    zkvm_no_wrap a n = true ↔ 0 ≤ n ∧ (a.toNat : Int) + n ≤ 18446744073709551616 := by
+  simp [zkvm_no_wrap, Sail.BitVec.toNatInt]
+
+theorem host_rejects_wrapping_range (state : MState) (a : BitVec 64) (n : Int)
+    (wraps : (a.toNat : Int) + n > 18446744073709551616) :
+    (zkvm_readable a n).run state = .ok false state ∧
+      (zkvm_writable a n).run state = .ok false state := by
+  have rejected : zkvm_no_wrap a n = false := by
+    cases h : zkvm_no_wrap a n
+    · rfl
+    · have within := ((host_range_no_wrap a n).mp h).2
+      omega
+  constructor
+  · simp [zkvm_readable, rejected, LeanRV64DExecutable.Functions.not]
+    rfl
+  · simp [zkvm_writable, rejected, LeanRV64DExecutable.Functions.not]
+    rfl
+
 end ZkvmRef

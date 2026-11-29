@@ -39,3 +39,8 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.step_after_halt_has_no_successor
 #audit_proof ZkvmRef.unpaint_preserves_attributes_outside
 #audit_proof ZkvmRef.unpaint_attributes_iff
+#audit_proof ZkvmRef.load_headers_iff
+#audit_proof ZkvmRef.checked_segment_ends_in_file
+#audit_proof ZkvmRef.pma_region_permissions
+#audit_proof ZkvmRef.host_range_no_wrap
+#audit_proof ZkvmRef.host_rejects_wrapping_range

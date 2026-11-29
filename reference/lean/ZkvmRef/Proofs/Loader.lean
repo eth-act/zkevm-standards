@@ -28,4 +28,44 @@ theorem entry_in_exec_iff (entry : Int) (headers : List zkvm_phdr) :
       · exact Or.inl (eq ▸ contains)
       · exact Or.inr ⟨ph, mem, contains⟩
 
+
+/-- Only loadable entries may contribute bytes to the ELF memory image. -/
+theorem load_headers_iff (header : zkvm_phdr) (headers : List zkvm_phdr) :
+    header ∈ zkvm_loads headers ↔ header ∈ headers ∧ header.ptype = 1 := by
+  induction headers with
+  | nil => simp [zkvm_loads]
+  | cons h hs ih =>
+    simp only [zkvm_loads, zkvm_is_load, beq_iff_eq, show ZKVM_PT_LOAD = 1 from rfl]
+    split
+    · rename_i isLoad
+      simp only [List.mem_cons, ih]
+      grind
+    · rename_i other
+      simp only [List.mem_cons, ih]
+      grind
+
+/-- Successful segment checks bound all file slices by the input size, without
+performing endpoint arithmetic in fixed-width registers. Offset and size
+nonnegativity are a separate property of parsing the unsigned ELF fields. -/
+theorem checked_segment_ends_in_file (p : MemoryProfile) (length : Int)
+    (headers : List zkvm_phdr) (checked : zkvm_check_segments p length headers = none) :
+    ∀ h ∈ headers, h.filesz ≤ h.memsz ∧ h.offset + h.filesz ≤ length := by
+  induction headers with
+  | nil => simp
+  | cons h hs ih =>
+    simp only [zkvm_check_segments] at checked
+    split at checked
+    · contradiction
+    · rename_i hasSize
+      split at checked
+      · contradiction
+      · rename_i inFile
+        simp only [List.forall_mem_cons]
+        refine ⟨⟨by simpa using hasSize, by simpa using inFile⟩, ?_⟩
+        split at checked <;> try contradiction
+        split at checked <;> try contradiction
+        split at checked <;> try contradiction
+        split at checked <;> try contradiction
+        all_goals split at checked <;> first | contradiction | exact ih checked
+
 end ZkvmRef
