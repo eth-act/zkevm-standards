@@ -114,3 +114,10 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.pma_regions_follow_coalesced_map
 #audit_proof ZkvmRef.guard_byte_has_no_pma_match
 #audit_proof ZkvmRef.validated_sizes_and_guard_map
+#audit_proof ZkvmRef.unpaint_keeps_intervals_within
+#audit_proof ZkvmRef.paint_keeps_intervals_within
+#audit_proof ZkvmRef.paint_all_keeps_intervals_within
+#audit_proof ZkvmRef.covered_ram_fits_bounds
+#audit_proof ZkvmRef.paint_segments_keeps_intervals_within
+#audit_proof ZkvmRef.bounded_profile_intervals
+#audit_proof ZkvmRef.accepted_elf_boot_guards_unmapped

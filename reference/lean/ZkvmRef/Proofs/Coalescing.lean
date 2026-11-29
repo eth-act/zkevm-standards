@@ -1,5 +1,6 @@
 import ZkvmRef.Proofs.Memory
 import ZkvmRef.Proofs.PhysicalAccess
+import ZkvmRef.Proofs.Boot
 
 open Sail LeanRV64DExecutable.Functions
 
@@ -187,5 +188,41 @@ theorem guard_byte_has_no_pma_match (intervals : List zkvm_interval) (guard : zk
   rw [start, length]
   unfold regionEnd at outside hi
   omega
+
+/-- The actual boot map has no matching physical region for any nonwrapping
+access touching the null guard or a configured stack guard. -/
+theorem accepted_elf_boot_guards_unmapped (profile : MemoryProfile) (elf input : ByteArray)
+    (gprs : Gprs) (image : Image) (well : ProfileWellFormed profile)
+    (limit : AddressEnd profile.address_space < 2 ^ 64)
+    (accepted : zkvm_validate profile (byteVector elf) = .Ok image)
+    (fits : input.size ≤ profile.input.size.toNat) :
+    ∃ final, boot profile elf input gprs = .ok final ∧
+      ∃ physicalMap, final.regs.get? Register.pma_regions = some physicalMap ∧
+        ∀ (guard : zkvm_range) (address : Nat) (base size : BitVec 64),
+          (guard = zkvm_null_page ∨
+            (profile.stack.size ≠ (zeros : BitVec 64) ∧ guard = zkvm_stack_guard profile)) →
+          RangeHasByte guard address →
+          base.toNat + size.toNat < 2 ^ 64 →
+          (base.toNat ≤ address ∧ address < base.toNat + size.toNat) →
+          matching_pma_region_bits_range physicalMap base size = none := by
+  obtain ⟨sizes, intervals, regions, bounded, nullClear, stackClear⟩ :=
+    validated_sizes_and_guard_map profile (byteVector elf) image accepted
+  have valid : validate profile elf = .ok image := by simp [validate, accepted]
+  obtain ⟨final, booted, mapped⟩ := validated_image_boots profile elf input gprs image valid sizes fits
+  refine ⟨final, booted, zkvm_pma_regions image.regions, mapped, ?_⟩
+  intro guard address base size kind inside noWrap overlap
+  have clear : zkvm_maps_into intervals guard = false := by
+    rcases kind with eq | ⟨stack, eq⟩
+    · simpa only [eq] using nullClear
+    · simpa only [eq] using stackClear stack
+  have proper : ∀ region ∈ intervals, ProperInterval region.lo region.hi := by
+    intro region member
+    obtain ⟨start, ordered, stop⟩ := bounded well region member
+    exact ⟨start, ordered, by omega⟩
+  rw [regions]
+  apply guard_byte_has_no_pma_match intervals guard proper clear address
+  · simpa only [range_endpoint_exact, AddressEnd] using inside
+  · exact noWrap
+  · exact overlap
 
 end ZkvmRef

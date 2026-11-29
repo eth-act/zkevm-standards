@@ -1,3 +1,4 @@
+import ZkvmRef.Proofs.MapBounds
 import ZkvmRef.Proofs.Loader
 
 open Sail LeanRV64DExecutable.Functions
@@ -120,6 +121,7 @@ theorem validated_sizes_and_guard_map {length : Nat} (profile : MemoryProfile)
     (accepted : zkvm_validate profile file = .Ok image) :
     (∀ header ∈ image.elf.phdrs, header.ptype = 1 → 0 ≤ header.filesz ∧ header.filesz ≤ header.memsz) ∧
       ∃ intervals : List zkvm_interval, image.regions = zkvm_regions_of intervals ∧
+        (ProfileWellFormed profile → IntervalsWithin (AddressEnd profile.address_space) intervals) ∧
         zkvm_maps_into intervals zkvm_null_page = false ∧
         (profile.stack.size ≠ (zeros : BitVec 64) →
           zkvm_maps_into intervals (zkvm_stack_guard profile) = false) := by
@@ -201,7 +203,16 @@ theorem validated_sizes_and_guard_map {length : Nat} (profile : MemoryProfile)
         · intro header member load
           have inLoad := (load_headers_iff header headers).mpr ⟨member, load⟩
           exact ⟨unsigned header member, (checked_segment_ends_in_file _ _ _ checked header inLoad).1⟩
-        · refine ⟨map, rfl, ?_, ?_⟩
+        · refine ⟨map, rfl, ?_, ?_, ?_⟩
+          · intro well
+            apply paint_segments_keeps_intervals_within (profileIntervals profile) (zkvm_loads headers)
+            · exact bounded_profile_intervals profile well
+            · intro segment member
+              obtain ⟨inHeaders, _⟩ := (load_headers_iff segment headers).mp member
+              have fileSize := unsigned segment inHeaders
+              have within := (checked_segment_ends_in_file _ _ _ checked segment member).1
+              omega
+            · simpa [profileIntervals] using paintRun
           · cases status : zkvm_maps_into map zkvm_null_page <;> simp_all
           · intro hasStack
             cases status : zkvm_maps_into map (zkvm_stack_guard profile)
