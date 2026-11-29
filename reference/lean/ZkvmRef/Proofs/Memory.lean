@@ -102,6 +102,53 @@ theorem unpaint_removes_interval (regions : List zkvm_interval) (lo hi addr : In
         · split <;> simp_all [List.mem_cons]
         · split <;> simp_all [List.mem_cons]
 
+private theorem hasAttributes_cons (r : zkvm_interval) (rs : List zkvm_interval)
+    (addr : Int) (perm : zkvm_perm) (owner : zkvm_owner) :
+    IntervalAttributesAt (r :: rs) addr perm owner ↔
+      (r.lo ≤ addr ∧ addr < r.hi ∧ r.perm = perm ∧ r.owner = owner) ∨
+      IntervalAttributesAt rs addr perm owner := by
+  simp [IntervalAttributesAt, List.mem_cons, or_and_right, exists_or]
+
+/-- Carving a range preserves permission and origin at every byte outside it. -/
+theorem unpaint_preserves_attributes_outside (rs : List zkvm_interval)
+    (lo hi addr : Int) (perm : zkvm_perm) (owner : zkvm_owner)
+    (outside : addr < lo ∨ hi ≤ addr) :
+    IntervalAttributesAt (zkvm_unpaint rs lo hi) addr perm owner ↔ IntervalAttributesAt rs addr perm owner := by
+  induction rs with
+  | nil => rfl
+  | cons r rest ih =>
+    cases r with
+    | mk begin stop originalPerm originalOwner =>
+      simp only [zkvm_unpaint]
+      split
+      · rfl
+      · split
+        · simp only [hasAttributes_cons, ih]
+        · split <;> split <;> simp only [hasAttributes_cons, ih]
+          all_goals
+            by_cases equalPerm : originalPerm = perm <;>
+              by_cases equalOwner : originalOwner = owner <;>
+              simp_all only [decide_eq_true_eq, Int.not_le, Int.not_lt, and_true, and_false,
+                false_or] <;>
+              by_cases tail : IntervalAttributesAt rest addr perm owner <;>
+              simp only [tail, or_true, or_false, false_iff] <;>
+              first | omega | (constructor <;> intro witness <;> omega)
+
+theorem unpaint_attributes_iff (rs : List zkvm_interval) (lo hi addr : Int)
+    (perm : zkvm_perm) (owner : zkvm_owner)
+    (ordered : rs.Pairwise (fun a b => a.lo ≤ b.lo)) :
+    IntervalAttributesAt (zkvm_unpaint rs lo hi) addr perm owner ↔
+      (addr < lo ∨ hi ≤ addr) ∧ IntervalAttributesAt rs addr perm owner := by
+  by_cases outside : addr < lo ∨ hi ≤ addr
+  · simpa only [outside, true_and] using
+      unpaint_preserves_attributes_outside rs lo hi addr perm owner outside
+  · have inside : lo ≤ addr ∧ addr < hi := by omega
+    have removed := unpaint_removes_interval rs lo hi addr ordered inside
+    constructor
+    · rintro ⟨r, membership, lower, upper, _⟩
+      exact (removed ⟨r, membership, lower, upper⟩).elim
+    · exact fun result => (outside result.1).elim
+
 private theorem no_overlap (a b : zkvm_range) (h : SeparateRanges a b) :
     zkvm_range_overlaps a b = false := by
   cases observed : zkvm_range_overlaps a b

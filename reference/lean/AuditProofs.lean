@@ -37,3 +37,5 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.exit_matches_c_int
 #audit_proof ZkvmRef.private_exit_hook_halts
 #audit_proof ZkvmRef.step_after_halt_has_no_successor
+#audit_proof ZkvmRef.unpaint_preserves_attributes_outside
+#audit_proof ZkvmRef.unpaint_attributes_iff

@@ -33,4 +33,9 @@ def ProfileWellFormed (profile : MemoryProfile) : Prop :=
   (profile.stack.size ≠ 0 → 4096 ≤ profile.stack.base.toNat ∧ InAddressSpace stackGuard space ∧
     SeparateRanges profile.input stackGuard)
 
+/-- Some interval grants these attributes to this particular byte. -/
+def IntervalAttributesAt (rs : List zkvm_interval) (addr : Int)
+    (perm : zkvm_perm) (owner : zkvm_owner) : Prop :=
+  ∃ r ∈ rs, r.lo ≤ addr ∧ addr < r.hi ∧ r.perm = perm ∧ r.owner = owner
+
 end ZkvmRef
