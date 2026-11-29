@@ -23,6 +23,10 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.never_stuck_excludes_model_error
 #audit_proof ZkvmRef.intervals_overlap_iff
 #audit_proof ZkvmRef.range_endpoint_exact
+#audit_proof ZkvmRef.range_inside_iff
+#audit_proof ZkvmRef.range_overlaps_iff
+#audit_proof ZkvmRef.overlaps_any_iff
+#audit_proof ZkvmRef.loadable_memory_iff
 #audit_proof ZkvmRef.type1_accepted_implies_success_statement
 #audit_proof ZkvmRef.type2_accepted_implies_matching_code
 #audit_proof ZkvmRef.failure_code_never_success

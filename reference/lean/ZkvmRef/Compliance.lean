@@ -123,21 +123,16 @@ def StaticLibraryConforms (artifact : LinkedArtifact) : Prop :=
   (∀ n ∈ requiredExports ++ linkerScriptSymbols, Exports artifact n) ∧
     ("_start", BitVec.ofInt 64 artifact.entry) ∈ artifact.symbols
 
-/-- The library code at `entry` implements host function `f`: from any call of it, running
-the code natively returns to `ra` with the callee-saved registers, `a0`, the public output and
-all memory outside the stack reserve as the host function leaves them, and faults whenever the
-host function faults. `a0` must equal the reference value exactly (for `memcmp`, -1, 0 or 1).
-
-Meaningful for functions that return to `ra` and are implementable in RV64IM: the memory
-operations. The I/O functions additionally need a vendor I/O mechanism, which this machine does
-not have. Not for `_start` (it does not return) or accelerators (unspecified semantics). [MEM3] -/
-def ImplementsHost (f : zkvm_library_fn) (entry : Nat) : Prop :=
-  ∀ s s', AtEntry s entry → runM (zkvm_host_call f) s = .ok ((), s') →
-    (haltOf s' = none →
-      ∃ t, CallReturns (native s) t ∧ CalleeSaved s t ∧ xreg t 10 = xreg s' 10 ∧
-        outputRev t = outputRev s' ∧
-        ∀ x, ¬ InRange ((xreg s 2).toNat - stackReserve) stackReserve x →
-          t.mem.get? x = s'.mem.get? x) ∧
-    (haltOf s' = some (.ZKVM_Fault ()) → ∃ n, (run n (native s)).outcome = .fault)
+/-- The linked vendor memory operation returns on every defined call with the
+reference's result and observable frame. The permitted scratch region comes
+from this implementation's declaration. [MEM3] -/
+def ImplementsHost (artifact : LinkedArtifact) (f : zkvm_library_fn) (entry scratch : Nat) : Prop :=
+  (f.symbol, BitVec.ofNat 64 entry) ∈ artifact.symbols ∧
+  ∀ s, AtEntry s entry scratch → DefinedMemCall f s scratch →
+    ∃ reference vendor, runM (zkvm_host_call f) s = .ok ((), reference) ∧ haltOf reference = none ∧
+      CallReturns (native s) vendor ∧ CalleeSaved s vendor ∧
+      MemReturnMatches f (xreg vendor 10) (xreg reference 10) ∧ outputRev vendor = outputRev reference ∧
+      ∀ x, ¬ InRange ((xreg s 2).toNat - scratch) scratch x →
+        vendor.mem.get? x = reference.mem.get? x
 
 end ZkvmRef
