@@ -80,3 +80,7 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.read_register_state
 #audit_proof ZkvmRef.installer_returns_from_initialized_controls
 #audit_proof ZkvmRef.validated_image_boots
+#audit_proof ZkvmRef.elf_integer_read_nonnegative
+#audit_proof ZkvmRef.parsed_file_fields_are_unsigned
+#audit_proof ZkvmRef.validated_sizes_fit_segment_memory
+#audit_proof ZkvmRef.accepted_elf_boots

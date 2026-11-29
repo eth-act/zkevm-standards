@@ -1,0 +1,199 @@
+import ZkvmRef.Proofs.Loader
+
+open Sail LeanRV64DExecutable.Functions
+
+namespace ZkvmRef
+
+private def wordRange (high : Int) : IntRange :=
+  {start := high, stop := 0, step := -1}
+
+private theorem word_loop_preserves_nonnegative (high cursor : Int) (count : Nat)
+    (remaining : (cursor + 1).toNat = count)
+    (value : Int) (nonnegative : 0 ≤ value)
+    (step : Int → Int → Int)
+    (stepNonnegative : ∀ index acc, 0 ≤ acc → 0 ≤ step index acc) :
+    0 ≤ (IntRange.forIn'.loop (m := Id) (wordRange high)
+      (fun index _ acc => pure (.yield (step index acc))) value cursor (by simp [wordRange])).run := by
+  induction count generalizing cursor value with
+  | zero =>
+    have absent : ¬ cursor ∈ wordRange high := by
+      simp [wordRange, Membership.mem]
+      omega
+    rw [IntRange.forIn'.loop, dif_neg absent]
+    exact nonnegative
+  | succ count ih =>
+    rw [IntRange.forIn'.loop]
+    by_cases present : cursor ∈ wordRange high
+    · rw [dif_pos present]
+      have interval : 0 ≤ cursor ∧ cursor ≤ high := by
+        simpa [wordRange, Membership.mem] using (show cursor ∈ wordRange high from present)
+      exact ih (cursor + (wordRange high).step) (by
+        simp [wordRange]
+        omega) (step cursor value) (stepNonnegative cursor value nonnegative)
+    · rw [dif_neg present]
+      exact nonnegative
+
+theorem elf_integer_read_nonnegative {length : Nat} (file : Vector (BitVec 8) length)
+    (offset count : Int) : 0 ≤ zkvm_rd file offset count := by
+  unfold zkvm_rd
+  let next (index value : Int) :=
+    if ((0 ≤b offset + index) && (offset + index <b (file.length : Int))) then
+      value * 256 + Sail.BitVec.toNatInt (file[offset + index]!)
+    else value * 256
+  have stepNonnegative (index value : Int) (previous : 0 ≤ value) : 0 ≤ next index value := by
+    unfold next
+    split
+    · simp [Sail.BitVec.toNatInt]
+      omega
+    · omega
+  change 0 ≤ (do
+    let answer ← forIn (wordRange (count - 1)) 0 (fun k value => pure (.yield (next k value)))
+    pure answer : Id Int).run
+  simp only [bind_pure]
+  change 0 ≤ (IntRange.forIn' (wordRange (count - 1)) 0
+    (fun k _ value => pure (.yield (next k value))) : Id Int).run
+  unfold IntRange.forIn'
+  exact word_loop_preserves_nonnegative (count - 1) (count - 1) _ rfl 0 (by decide) next stepNonnegative
+
+theorem parsed_file_fields_are_unsigned {length : Nat} (file : Vector (BitVec 8) length) (offset : Int) :
+    let header := zkvm_parse_phdr file offset
+    0 ≤ header.offset ∧ 0 ≤ header.filesz ∧ 0 ≤ header.memsz ∧ 0 ≤ header.vaddr := by
+  exact ⟨elf_integer_read_nonnegative .., elf_integer_read_nonnegative ..,
+    elf_integer_read_nonnegative .., elf_integer_read_nonnegative ..⟩
+
+private theorem run_parse_bind {ε α β : Type} (action : ExceptM ε α) (next : α → ExceptM ε β) :
+    ExceptT.run (action >>= next) =
+      match ExceptT.run action with
+      | .ok value => ExceptT.run (next value)
+      | .error message => .error message := by
+  rfl
+
+private theorem run_parse_pure {ε α : Type} (value : α) :
+    ExceptT.run (pure value : ExceptM ε α) = .ok value := rfl
+
+private def parse_headers_step {length : Nat} (file : Vector (BitVec 8) length)
+    (base index : Int) (accumulator : List zkvm_phdr) :
+    ExceptM (Sail.Result Image String) (ForInStep (List zkvm_phdr)) :=
+  pure (.yield (zkvm_parse_phdr file (base + index * 56) :: accumulator))
+
+private theorem parse_header_loop {length : Nat} (file : Vector (BitVec 8) length) (base high cursor : Int)
+    (count : Nat) (remaining : (cursor + 1).toNat = count)
+    (accumulator : List zkvm_phdr)
+    (known : ∀ header ∈ accumulator, 0 ≤ header.filesz) :
+    ∃ headers, ExceptT.run (IntRange.forIn'.loop (wordRange high)
+      (fun index _ => parse_headers_step file base index) accumulator cursor (by simp [wordRange])) =
+      .ok headers ∧ ∀ header ∈ headers, 0 ≤ header.filesz := by
+  induction count generalizing cursor accumulator with
+  | zero =>
+    have absent : ¬ cursor ∈ wordRange high := by
+      simp [wordRange, Membership.mem]
+      omega
+    rw [IntRange.forIn'.loop, dif_neg absent]
+    exact ⟨accumulator, rfl, known⟩
+  | succ count ih =>
+    rw [IntRange.forIn'.loop]
+    by_cases present : cursor ∈ wordRange high
+    · rw [dif_pos present]
+      have interval : 0 ≤ cursor ∧ cursor ≤ high := by
+        simpa [wordRange, Membership.mem] using present
+      have headerSize := (parsed_file_fields_are_unsigned file (base + cursor * 56)).2.1
+      simp only [parse_headers_step, run_parse_bind, run_parse_pure]
+      exact ih (cursor + (wordRange high).step) (by simp [wordRange]; omega) _
+        (List.forall_mem_cons.mpr ⟨headerSize, known⟩)
+    · rw [dif_neg present]
+      exact ⟨accumulator, rfl, known⟩
+
+private theorem parse_headers_return {length : Nat} (file : Vector (BitVec 8) length) (base count : Int) :
+    ∃ headers, ExceptT.run (forIn (wordRange (count - 1)) [] (parse_headers_step file base)) = .ok headers ∧
+      ∀ header ∈ headers, 0 ≤ header.filesz := by
+  change ∃ headers, ExceptT.run (IntRange.forIn' (wordRange (count - 1)) []
+    (fun index _ => parse_headers_step file base index)) = .ok headers ∧ _
+  unfold IntRange.forIn'
+  exact parse_header_loop file base (count - 1) (count - 1) _ rfl [] (by simp)
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 4000000 in
+/-- Successful validation sends only nonnegative file lengths bounded by their memory segments to installation. -/
+theorem validated_sizes_fit_segment_memory {length : Nat} (profile : MemoryProfile)
+    (file : Vector (BitVec 8) length) (image : Image)
+    (accepted : zkvm_validate profile file = .Ok image) :
+    ∀ header ∈ image.elf.phdrs, header.ptype = 1 → 0 ≤ header.filesz ∧ header.filesz ≤ header.memsz := by
+  obtain ⟨headers, parsed, unsigned⟩ := parse_headers_return file (zkvm_rd file 32 8) (zkvm_rd file 56 2)
+  unfold zkvm_validate ExceptM.run at accepted
+  simp at accepted
+  cases profileCheck : zkvm_profile_error profile
+  case some diagnostic =>
+    simp only [profileCheck] at accepted
+    cases accepted
+  case none =>
+    simp only [profileCheck] at accepted
+    by_cases badMagic : length < 64 ∨ zkvm_rd file 0 4 ≠ 1179403647
+    · simp [Vector.length, badMagic] at accepted
+    simp only [Vector.length, if_neg badMagic] at accepted
+    by_cases not64 : zkvm_rd file 4 1 ≠ 2
+    · simp [not64] at accepted
+    simp only [if_pos (Classical.byContradiction not64)] at accepted
+    by_cases wrongEndian : zkvm_rd file 5 1 ≠ 1
+    · simp [wrongEndian] at accepted
+    simp only [if_pos (Classical.byContradiction wrongEndian)] at accepted
+    by_cases wrongMachine : zkvm_rd file 18 2 ≠ 243
+    · simp [wrongMachine] at accepted
+    simp only [if_pos (Classical.byContradiction wrongMachine)] at accepted
+    by_cases notExecutable : zkvm_rd file 16 2 ≠ 2
+    · simp [notExecutable] at accepted
+    simp only [if_pos (Classical.byContradiction notExecutable)] at accepted
+    by_cases badTable : zkvm_rd file 54 2 ≠ 56 ∨
+        (length : Int) < zkvm_rd file 32 8 + zkvm_rd file 56 2 * 56
+    · simp [badTable] at accepted
+    simp only [if_neg badTable] at accepted
+    simp only [wordRange] at parsed
+    unfold parse_headers_step at parsed
+    rw [run_parse_bind, parsed] at accepted
+    simp at accepted
+    have checked : zkvm_check_segments profile (length : Int) (zkvm_loads headers) = none := by
+      cases status : zkvm_check_segments profile (length : Int) (zkvm_loads headers)
+      · rfl
+      · simp [status] at accepted
+    simp [checked] at accepted
+    have disjoint : zkvm_first_overlap (zkvm_sorted_nonempty (zkvm_loads headers)) = none := by
+      cases status : zkvm_first_overlap (zkvm_sorted_nonempty (zkvm_loads headers))
+      · rfl
+      · simp [status] at accepted
+    simp [disjoint] at accepted
+    have aligned : (zkvm_rd file 24 8).emod 4 = 0 := by
+      apply Classical.byContradiction
+      intro invalid
+      simp [invalid] at accepted
+    simp [aligned] at accepted
+    have contained : LeanRV64DExecutable.Functions.not
+        (zkvm_entry_in_exec (zkvm_rd file 24 8) (zkvm_loads headers)) ≠ true := by
+      intro invalid
+      simp [invalid] at accepted
+    simp [contained] at accepted
+    cases bootAddress : profile.boot_addr
+    case' neg.none => simp [bootAddress] at accepted
+    case' neg.some entry =>
+      have matchesEntry : zkvm_rd file 24 8 = Sail.BitVec.toNatInt entry := by
+        apply Classical.byContradiction
+        intro incompatible
+        simp [bootAddress, incompatible] at accepted
+      simp [bootAddress, matchesEntry] at accepted
+    all_goals
+      generalize paintRun : zkvm_paint_segments _ (zkvm_loads headers) = mapped at accepted
+      cases mapped with
+      | Err message => simp at accepted
+      | Ok map =>
+        simp at accepted
+        by_cases nullMapped : zkvm_maps_into map zkvm_null_page = true
+        · simp [nullMapped] at accepted
+        simp [nullMapped] at accepted
+        by_cases stackGuardMapped : profile.stack.size ≠ (zeros : BitVec 64) ∧
+            zkvm_maps_into map (zkvm_stack_guard profile) = true
+        · simp [stackGuardMapped] at accepted
+        simp [stackGuardMapped] at accepted
+        cases accepted
+        intro header member load
+        have inLoad := (load_headers_iff header headers).mpr ⟨member, load⟩
+        exact ⟨unsigned header member, (checked_segment_ends_in_file _ _ _ checked header inLoad).1⟩
+
+end ZkvmRef

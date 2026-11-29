@@ -1,4 +1,4 @@
-import ZkvmRef.Proofs.Loader
+import ZkvmRef.Proofs.ElfParsing
 import Lean
 
 open Sail LeanRV64DExecutable.Functions
@@ -94,5 +94,19 @@ theorem validated_image_boots (profile : MemoryProfile) (elf input : ByteArray)
   change (load profile elf starting >>= provideInput input) = .ok ready
   rw [loadedResult]
   exact finalInput
+
+/-- Every ELF accepted by the loader boots from each permitted register
+assignment when the private input fits the chosen profile. -/
+theorem accepted_elf_boots (profile : MemoryProfile) (elf input : ByteArray) (gprs : Gprs)
+    (image : Image) (accepted : validate profile elf = .ok image)
+    (fits : input.size ≤ profile.input.size.toNat) :
+    ∃ final, boot profile elf input gprs = .ok final := by
+  cases validated : zkvm_validate profile (byteVector elf) with
+  | Err message => simp [validate, validated] at accepted
+  | Ok returned =>
+    have imageMatch : returned = image := by simpa [validate, validated] using accepted
+    subst returned
+    exact validated_image_boots profile elf input gprs image accepted
+      (validated_sizes_fit_segment_memory profile (byteVector elf) image validated) fits
 
 end ZkvmRef
