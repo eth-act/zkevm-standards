@@ -10,13 +10,20 @@ open PreSail LeanRV64DExecutable.Functions
 
 namespace ZkvmRef
 
-/-- The ELF's symbol table (as parsed by Sail's `zkvm_validate`) defines `name`. -/
-def Exports (elf : zkvm_elf) (name : String) : Prop := ∃ v, zkvm_symbol_value elf.symbols name = some v
+/-- Entry address and symbols recovered from the unstripped linked artifact. This is build
+metadata. The execution loader neither parses it nor requires it. -/
+structure LinkedArtifact where
+  entry : Int
+  symbols : List (String × BitVec 64)
+
+/-- The build artifact defines `name`. -/
+def Exports (artifact : LinkedArtifact) (name : String) : Prop :=
+  ∃ address, (name, address) ∈ artifact.symbols
 
 /-- Symbols the static library must export (Sail's `zkvm_library`, `required` functions): the
 entry point, the I/O functions and every accelerator. [LIB2][LIB3][LIB4] -/
 def requiredExports : List String :=
-  (zkvm_library.filter (·.required)).map (·.symbol)
+  "_start" :: (zkvm_library.filter (·.required)).map (·.symbol)
 
 /-- Symbols the linker script must define. [LIB15] -/
 def linkerScriptSymbols : List String := ["_heap_start", "_heap_end"]
@@ -24,7 +31,7 @@ def linkerScriptSymbols : List String := ["_heap_start", "_heap_end"]
 /-- Symbols the static library may export (Sail's `zkvm_library`, the other functions: the
 accelerated memory operations). -/
 def optionalExports : List String :=
-  (zkvm_library.filter (!·.required)).map (·.symbol)
+  (zkvm_library.filter (fun f => !f.required && f.symbol != "__zkvm_ref_exit")).map (·.symbol)
 
 /-- Exactly `n` steps, if none of them is stuck. -/
 def stepN : Nat → MState → Option MState

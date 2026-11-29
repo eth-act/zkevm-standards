@@ -29,7 +29,6 @@ import sys
 ROOT = pathlib.Path.cwd()
 REF = ROOT / "reference"
 BUILD = REF / "build" / "tests"
-STUBLIB = REF / "tests" / "stublib"
 ZKVM_RUN = REF / "lean" / ".lake" / "build" / "bin" / "zkvm-run"
 PROFILES = ["reference-x", "reference-rx"]
 CC = "riscv64-unknown-elf-gcc"
@@ -54,53 +53,17 @@ def profile_path(profile):
     return REF / "memory-profiles" / f"{profile}.json"
 
 
-def linker_script(profile, out):
-    """Fill stublib/link.ld.in for a profile."""
-    prof = json.loads(profile_path(profile).read_text())
-    ram = prof["memory"][0]
-    subst = {
-        "@TEXT_FLAGS@": str({"x": 1, "rx": 5}[prof["exec_perm"]]),
-        "@RAM_BASE@": ram["base"],
-        "@RAM_END@": hex(int(ram["base"], 16) + int(ram["size"], 16)),
-        "@STACK_BASE@": prof["stack"]["base"],
-        "@STACK_END@": hex(int(prof["stack"]["base"], 16) + int(prof["stack"]["size"], 16)),
-    }
-    text = (STUBLIB / "link.ld.in").read_text()
-    for key, value in subst.items():
-        text = text.replace(key, value)
-    out.write_text(text)
-
-
-def link(src, ld, objs, elf):
-    subprocess.run([CC, *CFLAGS, "-T", str(ld), str(src), *map(str, objs), "-o", str(elf)], check=True)
-
-
-def stub_library(path):
-    """One 4-byte label per static-library symbol, as listed by `zkvm-run --list-symbols` (Sail's
-    `zkvm_library`). Never executed: the machine performs the host function when the PC reaches
-    the symbol. Each label holds `ebreak`, an RV64I instruction, so execute-only segments stay
-    decodable (`unimp` is a Zicsr instruction)."""
-    symbols = subprocess.run([str(ZKVM_RUN), "--list-symbols"], capture_output=True, text=True,
-                             check=True).stdout.split()
-    lines = ["  .section .text", "  .balign 4"]
-    for s in symbols:
-        lines += ["", f"  .globl {s}", f"{s}:", "  ebreak"]
-    path.write_text("\n".join(lines) + "\n")
+def link(src, ld, archive, elf):
+    subprocess.run([CC, *CFLAGS, "-T", str(ld), str(src), str(archive), "-o", str(elf)], check=True)
 
 
 def build():
-    BUILD.mkdir(parents=True, exist_ok=True)
-    stubs_src = BUILD / "stubs.S"
-    stub_library(stubs_src)
     for profile in PROFILES:
         out = BUILD / profile
-        out.mkdir(parents=True, exist_ok=True)
-        ld = out / "link.ld"
-        linker_script(profile, ld)
-        stubs = out / "stubs.o"
-        subprocess.run([CC, *CFLAGS, "-c", str(stubs_src), "-o", str(stubs)], check=True)
-        for src in sorted((REF / "tests" / "guests").glob("*.c")):
-            link(src, ld, [stubs], out / f"{src.stem}.elf")
+        subprocess.run([sys.executable, str(REF / "scripts/build-ref-library.py"),
+                        str(profile_path(profile)), str(out)], check=True)
+        for src in sorted(GUESTS.glob("*.c")):
+            link(src, out / "link.ld", out / "libzkvm_reference.a", out / f"{src.stem}.elf")
 
 
 def run_lean(profile, elf, workdir, canary=False):
@@ -172,8 +135,8 @@ def phdr_offsets(data):
     return [o for o in offs if struct.unpack_from("<I", data, o)[0] == 1]
 
 
-def patched(edit):
-    data = bytearray((BUILD / "reference-x" / "echo.elf").read_bytes())
+def patched(edit, profile="reference-x", guest="echo"):
+    data = bytearray((BUILD / profile / f"{guest}.elf").read_bytes())
     edit(data, phdr_offsets(data))
     return bytes(data)
 
@@ -221,30 +184,45 @@ def validation(name, elf_bytes, expect, profile="reference-x"):
            f"exit {r.returncode} printed {r.stdout.strip()!r}{r.stderr.strip()!r}")
 
 
-def accepted(name, elf_bytes, outcome, output, profile="reference-x"):
+def accepted(name, elf_bytes, outcome, output, profile="reference-x", private_input=ECHO_INPUT):
     """A patched ELF the loader must accept, with its expected observation."""
     workdir = BUILD / "accept" / name
     shutil.rmtree(workdir, ignore_errors=True)
     workdir.mkdir(parents=True)
     elf = workdir / "guest.elf"
     elf.write_bytes(elf_bytes)
-    (workdir / "input.bin").write_bytes(ECHO_INPUT)
+    (workdir / "input.bin").write_bytes(private_input)
     got_outcome, got_output, _ = run_lean(profile, elf, workdir)
     report(f"accept {name} -> {outcome} {output!r}", (got_outcome, got_output) == (outcome, output),
            f"got {got_outcome} {got_output!r}")
 
 
-def missing_symbol_elf():
-    """exit3.c linked against a library that defines only `_start`."""
-    workdir = BUILD / "reject" / "missing-symbol-build"
-    workdir.mkdir(parents=True, exist_ok=True)
-    stub = workdir / "start_only.S"
-    stub.write_text("  .section .text\n  .balign 4\n  .globl _start\n_start:\n  unimp\n")
-    obj = workdir / "start_only.o"
-    subprocess.run([CC, *CFLAGS, "-c", str(stub), "-o", str(obj)], check=True)
-    elf = workdir / "exit3.elf"
-    link(REF / "tests" / "guests" / "exit3.c", BUILD / "reference-x" / "link.ld", [obj], elf)
-    return elf.read_bytes()
+def check_slots(profile):
+    elf = BUILD / profile / "echo.elf"
+    data = elf.read_bytes()
+    raw = subprocess.check_output([str(ZKVM_RUN), "--list-slots"], text=True)
+    slots = [(int(number), symbol, tuple(map(int, words)))
+             for number, symbol, *words in map(str.split, raw.splitlines())]
+    base = int(json.loads(profile_path(profile).read_text())["memory"][0]["base"], 16)
+    host = phdr_offsets(data)[0]
+    flags = struct.unpack_from("<I", data, host + 4)[0]
+    off, virtual, _, file_size, mem_size = struct.unpack_from("<QQQQQ", data, host + 8)
+    problems = []
+    if (virtual, file_size, mem_size) != (base, 16 * len(slots), 16 * len(slots)):
+        problems.append("host slots do not occupy their own compact PT_LOAD")
+    if flags != {"reference-x": 1, "reference-rx": 5}[profile]:
+        problems.append(f"wrong execute flags {flags}")
+    for number, symbol, words in slots:
+        actual = struct.unpack_from("<IIII", data, off + 16 * number)
+        if actual != words:
+            problems.append(f"{symbol}: {actual!r} != {words!r}")
+    report(f"{profile}/ABI slots match compiled Sail", not problems, ", ".join(problems))
+    table = subprocess.check_output(["riscv64-unknown-elf-nm", "-P", str(elf)], text=True)
+    symbols = {name: int(addr, 16) for name, _, addr, *_ in map(str.split, table.splitlines())}
+    stack = json.loads(profile_path(profile).read_text())["stack"]
+    bounds = (int(stack["base"], 16), int(stack["base"], 16) + int(stack["size"], 16))
+    report(f"{profile}/linked stack symbols match profile",
+           (symbols.get("_stack_bottom"), symbols.get("_stack_top")) == bounds)
 
 
 def exec_decodes(profile, elf):
@@ -276,20 +254,20 @@ def main():
               "segment 0x80000000: W^X violated")
     rejection("rx-under-x", (BUILD / "reference-rx" / "echo.elf").read_bytes(),
               "segment 0x80000000: executable flags do not match profile")
-    rejection("overlap", patched(both(phdr_field(2, 16, "<Q", lambda v: 0x80000000),
-                                      phdr_field(2, 24, "<Q", lambda v: 0x80000000))),
+    rejection("overlap", patched(both(phdr_field(3, 16, "<Q", lambda v: 0x80000000),
+                                      phdr_field(3, 24, "<Q", lambda v: 0x80000000))),
               "segments 0x80000000 and 0x80000000 overlap")
     rejection("outside", patched(both(phdr_field(0, 16, "<Q", lambda v: 0x200000000),
                                       phdr_field(0, 24, "<Q", lambda v: 0x200000000))),
               "segment 0x200000000: outside the addressable space")
-    rejection("segment-in-input", patched(both(phdr_field(2, 16, "<Q", lambda v: 0x40000000),
-                                               phdr_field(2, 24, "<Q", lambda v: 0x40000000))),
+    rejection("segment-in-input", patched(both(phdr_field(3, 16, "<Q", lambda v: 0x40000000),
+                                               phdr_field(3, 24, "<Q", lambda v: 0x40000000))),
               "segment 0x40000000 outside loadable memory")
     # Use page-sharing PT_LOADs with exact nonoverlapping byte ranges. Validation need not
     # relocate this fixture's linked code or prove that its instructions will use the moved data.
     def share_text_page(data, loads):
-        text = loads[0]
-        target = loads[2]
+        text = loads[1]
+        target = loads[3]
         base = struct.unpack_from("<Q", data, text + 16)[0]
         size = struct.unpack_from("<Q", data, text + 40)[0]
         start = base + ((size + 3) & ~3) + 1
@@ -299,7 +277,21 @@ def main():
     validation("unaligned-data-in-text-page", patched(share_text_page), (0, "OK"))
     rejection("unaligned-executable-segment", patched(phdr_field(0, 16, "<Q", lambda v: v + 1)),
               "segment 0x80000001: p_vaddr not 4-byte aligned")
-    rejection("missing-symbol", missing_symbol_elf(), "missing symbol read_input")
+    clear_sections = both(put("<Q", 40, 0), put("<H", 58, 0), put("<H", 60, 0), put("<H", 62, 0))
+    alter_sections = both(put("<Q", 40, 0xffffffffffffffff), put("<H", 60, 0xffff))
+
+    def reverse_load_headers(data, loads):
+        headers = [data[offset:offset + 56] for offset in loads]
+        for offset, header in zip(loads, reversed(headers), strict=True):
+            data[offset:offset + 56] = header
+
+    for profile in PROFILES:
+        check_slots(profile)
+        for label, edit in [("stripped", clear_sections), ("altered-sections", alter_sections),
+                            ("reordered-loads", reverse_load_headers)]:
+            accepted(f"{profile}/{label}", patched(edit, profile), "success", b"len=10;mvkz olleh", profile)
+        accepted(f"{profile}/stripped-runtime", patched(clear_sections, profile, "constructors"),
+                 "failure:37", b"PABMba", profile, private_input=b"")
     exec_decodes("reference-x", BUILD / "reference-x" / "echo.elf")
 
     passed = sum(results)

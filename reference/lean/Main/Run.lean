@@ -71,7 +71,13 @@ def validateCmd (decodes : Bool) (profilePath elfPath : String) : IO UInt32 := d
 
 def main (args : List String) : IO UInt32 := do
   if args == ["--list-symbols"] then
-    for f in LeanRV64DExecutable.Functions.zkvm_library do IO.println f.symbol
+    IO.println "_start"
+    for f in LeanRV64DExecutable.Functions.zkvm_library do
+      if f.symbol != "__zkvm_ref_exit" then IO.println f.symbol
+    return 0
+  if args == ["--list-slots"] then
+    for f in LeanRV64DExecutable.Functions.zkvm_library do
+      IO.println s!"{f.slot} {f.symbol} {LeanRV64DExecutable.Functions.zkvm_abi_marker} {LeanRV64DExecutable.Functions.zkvm_slot_marker f} {LeanRV64DExecutable.Functions.zkvm_slot_fallback f} {LeanRV64DExecutable.Functions.zkvm_nop_word}"
     return 0
   match args with
   | ["--validate", p, e] => return ← validateCmd false p e

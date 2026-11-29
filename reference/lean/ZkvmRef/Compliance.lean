@@ -13,13 +13,28 @@ open LeanRV64DExecutable.Functions
 
 namespace ZkvmRef
 
-/-- The reference machine loads `elf` under `p`, runs it on `input`, and halts with `o`,
-whatever the initial values of `x1`…`x31`, which the standards leave unspecified: a program
-whose observation depends on them halts with no particular `o`, and the statements below make no
-claim about it. Runs that reach an accelerator end in `unspecified`, which is not terminal, so
-the statements make no claim about them either. -/
+/-- The actual reference boots from these initial registers and reaches a guest
+terminal observation with some finite fuel. -/
+def HaltsFrom (p : MemoryProfile) (elf input : ByteArray) (gprs : Gprs)
+    (o : Observation) : Prop :=
+  ∃ s n, boot p elf input gprs = .ok s ∧ run n s = o ∧ Terminal o.outcome
+
+/-- All admitted initial integer register states yield the same observation on
+this particular input. Claims about a bound private input use `HaltsFrom`. -/
 def Halts (p : MemoryProfile) (elf input : ByteArray) (o : Observation) : Prop :=
-  ∀ gprs, ∃ s n, boot p elf input gprs = .ok s ∧ run n s = o ∧ Terminal o.outcome
+  ∀ gprs, HaltsFrom p elf input gprs o
+
+/-- The executable loader accepts this exact profile and ELF. -/
+def GuestLoads (p : MemoryProfile) (elf : ByteArray) : Prop :=
+  (validate p elf).isOk
+
+/-- Every running prefix of an admitted boot can step without model error.
+Guest faults can appear as terminal states. -/
+def NeverStuck (p : MemoryProfile) (elf : ByteArray)
+    (admitted : ByteArray → Gprs → Prop) : Prop :=
+  ∀ input gprs, admitted input gprs →
+    ∃ s, boot p elf input gprs = .ok s ∧
+      ∀ n t, stepN n s = some t → haltOf t = none → ∃ next, step t = .ok next
 
 /-- The reference loader rejects `elf` under `p`. -/
 def Rejects (p : MemoryProfile) (elf : ByteArray) : Prop :=
@@ -57,11 +72,12 @@ def CodeMatches (z : ZkVM) : UInt32 → Outcome → Prop
   | c, .fault => c ≠ 0
   | _, _ => False
 
-/-- A vendor observation agrees with the reference one: same output, same outcome as the zkVM
-reports it (`ZkVM.reported`), except that a reference `fault` may be reported as any non-zero
-vendor failure code. -/
+/-- Compare public output on successful execution, following the proposed
+clarification in standards issue #57. Preserve the code matching rule for a
+reported failure and allow a nonzero vendor mapping of a reference fault.
+The verification relations below still bind their explicit output argument. -/
 def ObsMatches (z : ZkVM) (vendor reference : Observation) : Prop :=
-  vendor.output = reference.output ∧
+  (reference.outcome = .success → vendor.output = reference.output) ∧
     (vendor.outcome = z.reported reference.outcome ∨
       (reference.outcome = .fault ∧ ∃ c, c ≠ 0 ∧ vendor.outcome = .failure c))
 
@@ -103,10 +119,9 @@ def Compliant (z : ZkVM) (p : MemoryProfile) : Prop :=
 
 /-- A linked guest carries a conforming static library and linker script: all required
 symbols are defined and the ELF entry point is `_start`. [LIB2][LIB3][LIB4][LIB5][LIB15] -/
-def StaticLibraryConforms (elf : zkvm_elf) : Prop :=
-  (∀ n ∈ requiredExports ++ linkerScriptSymbols, Exports elf n) ∧
-    zkvm_symbol_value elf.symbols (zkvm_library_symbol zkvm_library .ZKVM_START) =
-      some (BitVec.ofInt 64 elf.entry)
+def StaticLibraryConforms (artifact : LinkedArtifact) : Prop :=
+  (∀ n ∈ requiredExports ++ linkerScriptSymbols, Exports artifact n) ∧
+    ("_start", BitVec.ofInt 64 artifact.entry) ∈ artifact.symbols
 
 /-- The library code at `entry` implements host function `f`: from any call of it, running
 the code natively returns to `ra` with the callee-saved registers, `a0`, the public output and

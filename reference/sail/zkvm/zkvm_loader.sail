@@ -1,5 +1,5 @@
 // ELF loading and validation (standards/elf-loading-and-validation) against the zkVM's memory
-// profile: which ELFs are accepted, the memory map they get, and the symbols the machine binds.
+// profile: which ELFs are accepted and the memory map they get.
 // [ELF1]
 // zkvm_validate is a pure function of the profile and the ELF bytes; zkvm_install
 // (zkvm_install.sail) puts its result into machine state.
@@ -19,118 +19,6 @@ function zkvm_rd(b, off, n) = {
   v
 }
 
-// The printable ASCII character of a byte (symbol names are ASCII).
-function zkvm_ascii(c : bits(8)) -> option(string) =
-  match c {
-    0x21 => Some("!"),
-    0x23 => Some("#"),
-    0x24 => Some("$"),
-    0x25 => Some("%"),
-    0x26 => Some("&"),
-    0x27 => Some("'"),
-    0x28 => Some("("),
-    0x29 => Some(")"),
-    0x2a => Some("*"),
-    0x2b => Some("+"),
-    0x2c => Some(","),
-    0x2d => Some("-"),
-    0x2e => Some("."),
-    0x2f => Some("/"),
-    0x30 => Some("0"),
-    0x31 => Some("1"),
-    0x32 => Some("2"),
-    0x33 => Some("3"),
-    0x34 => Some("4"),
-    0x35 => Some("5"),
-    0x36 => Some("6"),
-    0x37 => Some("7"),
-    0x38 => Some("8"),
-    0x39 => Some("9"),
-    0x3a => Some(":"),
-    0x3b => Some(";"),
-    0x3c => Some("<"),
-    0x3d => Some("="),
-    0x3e => Some(">"),
-    0x3f => Some("?"),
-    0x40 => Some("@"),
-    0x41 => Some("A"),
-    0x42 => Some("B"),
-    0x43 => Some("C"),
-    0x44 => Some("D"),
-    0x45 => Some("E"),
-    0x46 => Some("F"),
-    0x47 => Some("G"),
-    0x48 => Some("H"),
-    0x49 => Some("I"),
-    0x4a => Some("J"),
-    0x4b => Some("K"),
-    0x4c => Some("L"),
-    0x4d => Some("M"),
-    0x4e => Some("N"),
-    0x4f => Some("O"),
-    0x50 => Some("P"),
-    0x51 => Some("Q"),
-    0x52 => Some("R"),
-    0x53 => Some("S"),
-    0x54 => Some("T"),
-    0x55 => Some("U"),
-    0x56 => Some("V"),
-    0x57 => Some("W"),
-    0x58 => Some("X"),
-    0x59 => Some("Y"),
-    0x5a => Some("Z"),
-    0x5b => Some("["),
-    0x5d => Some("]"),
-    0x5e => Some("^"),
-    0x5f => Some("_"),
-    0x60 => Some("`"),
-    0x61 => Some("a"),
-    0x62 => Some("b"),
-    0x63 => Some("c"),
-    0x64 => Some("d"),
-    0x65 => Some("e"),
-    0x66 => Some("f"),
-    0x67 => Some("g"),
-    0x68 => Some("h"),
-    0x69 => Some("i"),
-    0x6a => Some("j"),
-    0x6b => Some("k"),
-    0x6c => Some("l"),
-    0x6d => Some("m"),
-    0x6e => Some("n"),
-    0x6f => Some("o"),
-    0x70 => Some("p"),
-    0x71 => Some("q"),
-    0x72 => Some("r"),
-    0x73 => Some("s"),
-    0x74 => Some("t"),
-    0x75 => Some("u"),
-    0x76 => Some("v"),
-    0x77 => Some("w"),
-    0x78 => Some("x"),
-    0x79 => Some("y"),
-    0x7a => Some("z"),
-    0x7b => Some("{"),
-    0x7c => Some("|"),
-    0x7d => Some("}"),
-    0x7e => Some("~"),
-    _ => None(),
-  }
-
-// The NUL-terminated ASCII string at `off`, if it is terminated within the file and printable.
-val zkvm_cstring : forall 'len, 'len >= 0. (vector('len, bits(8)), int) -> option(string)
-function zkvm_cstring(b, off) = {
-  var s : string = "";
-  foreach (i from off to length(b) - 1) {
-    if 0 <= i & i < length(b) then {
-      let c = b[i];
-      if c == zeros() then return Some(s);
-      match zkvm_ascii(c) { Some(t) => s = s ^ t, None() => return None() }
-    }
-  };
-  None()
-}
-
 // ---------------------------------------------------------------------------------------------
 // The parsed ELF.
 
@@ -144,17 +32,9 @@ struct zkvm_phdr = {
   memsz  : int,
 }
 
-// A named symbol of the first SHT_SYMTAB. Non-normative content: loading itself does not depend
-// on it, but the reference binds host functions and main through it.
-struct zkvm_symbol = {
-  name  : string,
-  value : xlenbits,
-}
-
 struct zkvm_elf = {
-  entry   : int,
-  phdrs   : list(zkvm_phdr),
-  symbols : list(zkvm_symbol),
+  entry : int,
+  phdrs : list(zkvm_phdr),
 }
 
 let ZKVM_PT_LOAD : int = 1
@@ -172,45 +52,6 @@ function zkvm_parse_phdr(b, o) = struct {
   filesz = zkvm_rd(b, o + 32, 8),
   memsz  = zkvm_rd(b, o + 40, 8),
 }
-
-// Named symbols of the first SHT_SYMTAB section, resolved through its linked string table; none
-// if the section headers or the table are missing or malformed.
-val zkvm_parse_symbols : forall 'len, 'len >= 0. vector('len, bits(8)) -> list(zkvm_symbol)
-function zkvm_parse_symbols(b) = {
-  let size = length(b);
-  let shoff = zkvm_rd(b, 40, 8);
-  let shnum = zkvm_rd(b, 60, 2);
-  if shoff == 0 | shnum == 0 | zkvm_rd(b, 58, 2) != 64 | shoff + shnum * 64 > size then return [||];
-  var symtab : int = -1;
-  foreach (i from shnum - 1 downto 0) {
-    if zkvm_rd(b, shoff + i * 64 + 4, 4) == 2 then symtab = i
-  };
-  if symtab < 0 then return [||];
-  let sh = shoff + symtab * 64;
-  let link = zkvm_rd(b, sh + 40, 4);
-  let off = zkvm_rd(b, sh + 24, 8);
-  let len = zkvm_rd(b, sh + 32, 8);
-  if link >= shnum | off + len > size then return [||];
-  let strtab = zkvm_rd(b, shoff + link * 64 + 24, 8);
-  var syms : list(zkvm_symbol) = [||];
-  foreach (i from ediv_int(len, 24) - 1 downto 0) {
-    let e = off + i * 24;
-    match zkvm_cstring(b, strtab + zkvm_rd(b, e, 4)) {
-      Some(name) => if name != "" then
-        syms = struct { name = name, value = to_bits_truncate(zkvm_rd(b, e + 8, 8)) } :: syms,
-      None() => (),
-    }
-  };
-  syms
-}
-
-// Value of a symbol, if the ELF defines it (first match).
-val zkvm_symbol_value : (list(zkvm_symbol), string) -> option(xlenbits)
-function zkvm_symbol_value(syms, name) =
-  match syms {
-    [||] => None(),
-    s :: rest => if s.name == name then Some(s.value) else zkvm_symbol_value(rest, name),
-  }
 
 // ---------------------------------------------------------------------------------------------
 // The memory map.
@@ -501,22 +342,8 @@ function zkvm_paint_segments(rs, phs) =
     },
   }
 
-// [LIB2][LIB3][LIB9]
-// Symbols the loader requires: the library entry point and I/O functions, and the guest's main.
-let zkvm_required_symbols : list(string) =
-  [| zkvm_library_symbol(zkvm_library, ZKVM_START), "main",
-     zkvm_library_symbol(zkvm_library, ZKVM_READ_INPUT),
-     zkvm_library_symbol(zkvm_library, ZKVM_WRITE_OUTPUT) |]
-
-val zkvm_first_missing : (list(zkvm_symbol), list(string)) -> option(string)
-function zkvm_first_missing(syms, names) =
-  match names {
-    [||] => None(),
-    n :: rest => match zkvm_symbol_value(syms, n) {
-      None() => Some(n),
-      Some(_) => zkvm_first_missing(syms, rest),
-    },
-  }
+// [LIB2][LIB3][LIB9] The loader has no library-export requirements. The
+// linker artifact supplies symbols for independent build-time checks.
 
 // Validate an ELF against the memory profile and compute its memory map. The checks run in a
 // fixed order; the first failure is reported.
@@ -546,9 +373,8 @@ function zkvm_validate(p, b) = {
     return Err("program headers outside the file");
   var phdrs : list(zkvm_phdr) = [||];
   foreach (i from phnum - 1 downto 0) phdrs = zkvm_parse_phdr(b, phoff + i * 56) :: phdrs;
-  let elf : zkvm_elf = struct { entry = zkvm_rd(b, 24, 8), phdrs = phdrs, symbols = zkvm_parse_symbols(b) };
-  // [ELF9][ELF10] the image comes from the PT_LOAD program headers only; section headers are
-  // read only for symbols
+  let elf : zkvm_elf = struct { entry = zkvm_rd(b, 24, 8), phdrs = phdrs };
+  // [ELF9][ELF10] Only PT_LOAD program headers describe the image.
   let loads = zkvm_loads(phdrs);
   // Segments.
   match zkvm_check_segments(p, size, loads) { Some(m) => return Err(m), None() => () };
@@ -578,10 +404,5 @@ function zkvm_validate(p, b) = {
   if zkvm_maps_into(rs, zkvm_null_page) then return Err("null guard is mapped");
   if p.stack.size != zeros() & zkvm_maps_into(rs, zkvm_stack_guard(p)) then
     return Err("stack guard is mapped");
-  // Symbols the loader binds.
-  match zkvm_first_missing(elf.symbols, zkvm_required_symbols) {
-    Some(n) => return Err("missing symbol " ^ n),
-    None() => (),
-  };
   Ok(struct { elf = elf, regions = zkvm_regions_of(rs) })
 }
