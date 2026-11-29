@@ -210,6 +210,17 @@ def rejection(name, elf_bytes, message, profile="reference-x"):
     report(f"reject {name} -> {want}", ok, f"exit {r.returncode} printed {r.stdout.strip()!r}{r.stderr.strip()!r}")
 
 
+def validation(name, elf_bytes, expect, profile="reference-x"):
+    workdir = BUILD / "validate" / name
+    workdir.mkdir(parents=True, exist_ok=True)
+    elf = workdir / "guest.elf"
+    elf.write_bytes(elf_bytes)
+    r = subprocess.run([str(ZKVM_RUN), "--validate", str(profile_path(profile)), str(elf)],
+                       capture_output=True, text=True)
+    report(f"validate {name}", (r.returncode, r.stdout.strip()) == expect,
+           f"exit {r.returncode} printed {r.stdout.strip()!r}{r.stderr.strip()!r}")
+
+
 def accepted(name, elf_bytes, outcome, output, profile="reference-x"):
     """A patched ELF the loader must accept, with its expected observation."""
     workdir = BUILD / "accept" / name
@@ -273,7 +284,21 @@ def main():
               "segment 0x200000000: outside the addressable space")
     rejection("segment-in-input", patched(both(phdr_field(2, 16, "<Q", lambda v: 0x40000000),
                                                phdr_field(2, 24, "<Q", lambda v: 0x40000000))),
-              "segment page 0x40000000 outside memory")
+              "segment 0x40000000 outside loadable memory")
+    # Use page-sharing PT_LOADs with exact nonoverlapping byte ranges. Validation need not
+    # relocate this fixture's linked code or prove that its instructions will use the moved data.
+    def share_text_page(data, loads):
+        text = loads[0]
+        target = loads[2]
+        base = struct.unpack_from("<Q", data, text + 16)[0]
+        size = struct.unpack_from("<Q", data, text + 40)[0]
+        start = base + ((size + 3) & ~3) + 1
+        assert start < base + 4096
+        struct.pack_into("<Q", data, target + 16, start)
+
+    validation("unaligned-data-in-text-page", patched(share_text_page), (0, "OK"))
+    rejection("unaligned-executable-segment", patched(phdr_field(0, 16, "<Q", lambda v: v + 1)),
+              "segment 0x80000001: p_vaddr not 4-byte aligned")
     rejection("missing-symbol", missing_symbol_elf(), "missing symbol read_input")
     exec_decodes("reference-x", BUILD / "reference-x" / "echo.elf")
 

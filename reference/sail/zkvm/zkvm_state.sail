@@ -22,7 +22,7 @@ struct zkvm_memory_profile = {
   boot_addr     : option(xlenbits),     // fixed entry address, if the zkVM has one
   input         : zkvm_range,           // read-only; holds the private input from its base
   memory        : list(zkvm_range),     // regions where loadable segments may be placed; every
-                                        // page is read-write until a segment paints it
+                                        // byte is read-write except reservations and loaded segments
   stack         : zkvm_range,           // read-write; _start sets sp to its top
 }
 
@@ -36,7 +36,7 @@ register zkvm_profile : zkvm_memory_profile = struct {
   stack = struct { base = zeros(), size = zeros() },
 }
 
-// Granularity of memory permissions.
+// Minimum size of the guard regions.
 let zkvm_page_size : xlenbits = zero_extend(0x1000)
 
 // [GUA1]

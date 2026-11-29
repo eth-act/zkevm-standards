@@ -119,7 +119,9 @@ function zkvm_install(profile, img, b) = {
   pma_regions = zkvm_pma_regions(img.regions);
   set_pc_reset_address(to_bits_truncate(img.elf.entry));
   zkvm_reset();
-  init_model("");
+  // This model's profile validator checks the dynamic map. Sail's platform
+  // configuration validator requires every PMA interval to be page-aligned.
+  reset();
   zkvm_write_segments(b, img.elf.phdrs);
   zkvm_host_table = zkvm_bindings(syms, zkvm_library);
   zkvm_main = match zkvm_symbol_value(syms, "main") { Some(v) => v, None() => zeros() };

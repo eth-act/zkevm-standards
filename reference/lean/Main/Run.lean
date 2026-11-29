@@ -41,6 +41,9 @@ def validateCmd (decodes : Bool) (profilePath elfPath : String) : IO UInt32 := d
   try
     let j ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile profilePath))
     let p ← IO.ofExcept (MemoryProfile.fromJson j)
+    if let some m := LeanRV64DExecutable.Functions.zkvm_profile_error p then
+      IO.eprintln s!"invalid profile: {m}"
+      return (1 : UInt32)
     let elf ← IO.FS.readBinFile elfPath
     match validate p elf with
     | .error m =>
@@ -85,6 +88,9 @@ def main (args : List String) : IO UInt32 := do
   try
     let j ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile profilePath))
     let p ← IO.ofExcept (MemoryProfile.fromJson j)
+    if let some m := LeanRV64DExecutable.Functions.zkvm_profile_error p then
+      IO.eprintln s!"invalid profile: {m}"
+      return (1 : UInt32)
     let elf ← IO.FS.readBinFile elfPath
     let input ← IO.FS.readBinFile inputPath
     if let .error m := validate p elf then

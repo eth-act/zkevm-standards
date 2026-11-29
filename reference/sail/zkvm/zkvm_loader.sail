@@ -224,114 +224,145 @@ struct zkvm_region = {
   perm : zkvm_perm,
 }
 
-// What last painted a run of pages.
-enum zkvm_painter = { ZKVM_PAINT_INPUT, ZKVM_PAINT_RAM, ZKVM_PAINT_STACK, ZKVM_PAINT_SEGMENT }
+// Keep endpoints in mathematical integers until all ranges have been checked.
+enum zkvm_owner = { ZKVM_INPUT, ZKVM_RAM, ZKVM_STACK, ZKVM_SEGMENT }
 
-// Pages first ..= last, painted with a permission.
-struct zkvm_pages = {
-  first   : int,
-  last    : int,
-  perm    : zkvm_perm,
-  painter : zkvm_painter,
+struct zkvm_interval = {
+  lo : int,
+  hi : int,
+  perm : zkvm_perm,
+  owner : zkvm_owner,
 }
 
 // [ELF20][ELF21][ELF23] only PF_X segments are executable; an execute-only segment is not
 // readable; a writable segment is never executable
-// Permission given to a page holding a segment with these flags.
 function zkvm_seg_perm(flags : bits(32)) -> zkvm_perm =
   if (flags & ZKVM_PF_X) != zeros() then
     (if (flags & ZKVM_PF_R) != zeros() then ZKVM_PERM_RX else ZKVM_PERM_X)
   else if (flags & ZKVM_PF_W) != zeros() then ZKVM_PERM_RW
   else ZKVM_PERM_R
 
-let zkvm_page : int = 4096
+function zkvm_range_end(r : zkvm_range) -> int = unsigned(r.base) + unsigned(r.size)
 
-// `ps` with the pages first ..= last removed.
-val zkvm_unpaint : (list(zkvm_pages), int, int) -> list(zkvm_pages)
-function zkvm_unpaint(ps, first, last) =
-  match ps {
+function zkvm_overlaps(lo : int, hi : int, a : int, b : int) -> bool =
+  lo < hi & a < b & lo < b & a < hi
+
+function zkvm_range_overlaps(a : zkvm_range, b : zkvm_range) -> bool =
+  zkvm_overlaps(unsigned(a.base), zkvm_range_end(a), unsigned(b.base), zkvm_range_end(b))
+
+function zkvm_range_in_space(r : zkvm_range, space : zkvm_range) -> bool =
+  r.size == zeros() | (unsigned(space.base) <= unsigned(r.base) &
+                      zkvm_range_end(r) <= zkvm_range_end(space))
+
+val zkvm_range_overlaps_any : (zkvm_range, list(zkvm_range)) -> bool
+function zkvm_range_overlaps_any(r, rs) =
+  match rs {
+    [||] => false,
+    q :: rest => zkvm_range_overlaps(r, q) | zkvm_range_overlaps_any(r, rest),
+  }
+
+val zkvm_memory_ok : (list(zkvm_range), zkvm_range) -> bool
+function zkvm_memory_ok(rs, space) =
+  match rs {
+    [||] => true,
+    r :: rest => r.size != zeros() & zkvm_range_in_space(r, space) &
+      not(zkvm_range_overlaps(r, zkvm_null_page)) &
+      not(zkvm_range_overlaps_any(r, rest)) & zkvm_memory_ok(rest, space),
+  }
+
+// This checks platform configuration separately from the validity of any ELF.
+function zkvm_profile_error(p : zkvm_memory_profile) -> option(string) = {
+  let space = p.address_space;
+  if space.size == zeros() | zkvm_range_end(space) > 18446744073709551616 then
+    return Some("empty or wrapping address space");
+  match p.memory {
+    [||] => return Some("no loadable memory"),
+    _ => (),
+  };
+  if not(zkvm_memory_ok(p.memory, space)) then
+    return Some("empty, overlapping, or out-of-bounds loadable memory");
+  if not(zkvm_range_in_space(p.input, space) & zkvm_range_in_space(p.stack, space)) then
+    return Some("input or stack outside the addressable space");
+  if zkvm_range_overlaps(p.input, zkvm_null_page) | zkvm_range_overlaps(p.stack, zkvm_null_page) then
+    return Some("input or stack overlaps the null guard");
+  if zkvm_range_overlaps(p.input, p.stack) then return Some("input overlaps the stack");
+  if p.stack.size != zeros() then {
+    if unsigned(p.stack.base) < unsigned(zkvm_page_size) then return Some("stack guard wraps");
+    let guard = zkvm_stack_guard(p);
+    if not(zkvm_range_in_space(guard, space)) then return Some("stack guard outside the addressable space");
+    if zkvm_range_overlaps(p.input, guard) then return Some("input overlaps the stack guard");
+  };
+  None()
+}
+
+// Remove [lo, hi), preserving the order and the attributes of the remaining pieces.
+val zkvm_unpaint : (list(zkvm_interval), int, int) -> list(zkvm_interval)
+function zkvm_unpaint(rs, lo, hi) =
+  match rs {
     [||] => [||],
-    p :: rest => {
-      let rest' = zkvm_unpaint(rest, first, last);
-      let rest'' = if last + 1 <= p.last then
-        struct { first = if last + 1 > p.first then last + 1 else p.first, last = p.last,
-                 perm = p.perm, painter = p.painter } :: rest'
-        else rest';
-      if p.first <= first - 1 then
-        struct { first = p.first, last = if first - 1 < p.last then first - 1 else p.last,
-                 perm = p.perm, painter = p.painter } :: rest''
-      else rest''
+    r :: rest => if r.lo >= hi then rs else {
+      let tail = zkvm_unpaint(rest, lo, hi);
+      if r.hi <= lo then r :: tail else {
+        let after = if hi < r.hi then { r with lo = hi } :: tail else tail;
+        if r.lo < lo then { r with hi = lo } :: after else after
+      }
     },
   }
 
-// Paint the pages of the non-empty range [base, base + size).
-function zkvm_paint(ps : list(zkvm_pages), base : int, size : int, perm : zkvm_perm,
-                    painter : zkvm_painter) -> list(zkvm_pages) =
-  if size == 0 then ps else {
-    let first = ediv_int(base, zkvm_page);
-    let last = ediv_int(base + size - 1, zkvm_page);
-    struct { first = first, last = last, perm = perm, painter = painter } :: zkvm_unpaint(ps, first, last)
-  }
-
-// [LAY1]
-// Paint every range of `rs` read-write: the regions where segments may be placed.
-val zkvm_paint_all : (list(zkvm_pages), list(zkvm_range)) -> list(zkvm_pages)
-function zkvm_paint_all(ps, rs) =
+val zkvm_insert_interval : (zkvm_interval, list(zkvm_interval)) -> list(zkvm_interval)
+function zkvm_insert_interval(r, rs) =
   match rs {
-    [||] => ps,
+    [||] => [|r|],
+    q :: rest => if r.lo <= q.lo then r :: rs else q :: zkvm_insert_interval(r, rest),
+  }
+
+function zkvm_paint(rs : list(zkvm_interval), lo : int, hi : int, perm : zkvm_perm,
+                    owner : zkvm_owner) -> list(zkvm_interval) =
+  if lo == hi then rs else
+    zkvm_insert_interval(struct { lo = lo, hi = hi, perm = perm, owner = owner },
+                         zkvm_unpaint(rs, lo, hi))
+
+// [LAY1] Map the loadable ranges before carving out the reserved stack, guard and input.
+val zkvm_paint_all : (list(zkvm_interval), list(zkvm_range)) -> list(zkvm_interval)
+function zkvm_paint_all(rs, ranges) =
+  match ranges {
+    [||] => rs,
     r :: rest =>
-      zkvm_paint_all(zkvm_paint(ps, unsigned(r.base), unsigned(r.size), ZKVM_PERM_RW, ZKVM_PAINT_RAM), rest),
+      zkvm_paint_all(zkvm_paint(rs, unsigned(r.base), zkvm_range_end(r), ZKVM_PERM_RW, ZKVM_RAM), rest),
   }
 
-// The run containing page `pg`, if any.
-val zkvm_page_at : (list(zkvm_pages), int) -> option(zkvm_pages)
-function zkvm_page_at(ps, pg) =
-  match ps {
-    [||] => None(),
-    p :: rest => if p.first <= pg & pg <= p.last then Some(p) else zkvm_page_at(rest, pg),
-  }
-
-// Some mapped page lies entirely inside the range r.
-val zkvm_maps_into : (list(zkvm_pages), zkvm_range) -> bool
-function zkvm_maps_into(ps, r) = {
-  let lo = ediv_int(unsigned(r.base) + zkvm_page - 1, zkvm_page);
-  let hi = ediv_int(unsigned(r.base) + unsigned(r.size), zkvm_page) - 1;
-  match ps {
+val zkvm_maps_into : (list(zkvm_interval), zkvm_range) -> bool
+function zkvm_maps_into(rs, r) =
+  match rs {
     [||] => false,
-    p :: rest => (p.first <= hi & lo <= p.last & lo <= hi) | zkvm_maps_into(rest, r),
-  }
-}
-
-// Insert a run into a list sorted by first page.
-val zkvm_insert_pages : (zkvm_pages, list(zkvm_pages)) -> list(zkvm_pages)
-function zkvm_insert_pages(p, ps) =
-  match ps {
-    [||] => [|p|],
-    q :: rest => if p.first <= q.first then p :: ps else q :: zkvm_insert_pages(p, rest),
+    q :: rest => zkvm_overlaps(q.lo, q.hi, unsigned(r.base), zkvm_range_end(r)) |
+                  zkvm_maps_into(rest, r),
   }
 
-val zkvm_sort_pages : list(zkvm_pages) -> list(zkvm_pages)
-function zkvm_sort_pages(ps) =
-  match ps {
-    [||] => [||],
-    p :: rest => zkvm_insert_pages(p, zkvm_sort_pages(rest)),
-  }
+// Every byte of the segment must be in RAM, including any interval seam.
+val zkvm_ram_covers : (list(zkvm_interval), int, int) -> bool
+function zkvm_ram_covers(rs, lo, hi) =
+  if lo >= hi then true else
+    match rs {
+      [||] => false,
+      r :: rest =>
+        if r.hi <= lo then zkvm_ram_covers(rest, lo, hi)
+        else r.lo <= lo & r.owner == ZKVM_RAM & zkvm_ram_covers(rest, r.hi, hi),
+    }
 
-// Sorted runs to regions, merging adjacent runs with the same permission.
-val zkvm_regions_of : list(zkvm_pages) -> list(zkvm_region)
-function zkvm_regions_of(ps) =
-  match ps {
+// Only adjacent regions with identical permissions may coalesce.
+val zkvm_regions_of : list(zkvm_interval) -> list(zkvm_region)
+function zkvm_regions_of(rs) =
+  match rs {
     [||] => [||],
     p :: rest => {
-      let base : bits(64) = to_bits_truncate(p.first * zkvm_page);
-      let size : bits(64) = to_bits_truncate((p.last - p.first + 1) * zkvm_page);
-      let rs = zkvm_regions_of(rest);
-      match rs {
-        [||] => [| struct { base = base, size = size, perm = p.perm } |],
-        r :: tail =>
-          if r.perm == p.perm & unsigned(r.base) == (p.last + 1) * zkvm_page
-          then struct { base = base, size = size + r.size, perm = p.perm } :: tail
-          else struct { base = base, size = size, perm = p.perm } :: rs,
+      let base : bits(64) = to_bits_truncate(p.lo);
+      let tail = zkvm_regions_of(rest);
+      match tail {
+        r :: more => if r.perm == p.perm & unsigned(r.base) == p.hi then
+          struct { base = base, size = to_bits_truncate(p.hi - p.lo + unsigned(r.size)), perm = p.perm } :: more
+          else struct { base = base, size = to_bits_truncate(p.hi - p.lo), perm = p.perm } :: tail,
+        [||] => [|struct { base = base, size = to_bits_truncate(p.hi - p.lo), perm = p.perm }|],
       }
     },
   }
@@ -370,7 +401,7 @@ function zkvm_check_segments(p, size, phs) =
       if ph.filesz > ph.memsz then Some("segment " ^ h ^ ": p_filesz > p_memsz")
       else if ph.offset + ph.filesz > size then Some("segment " ^ h ^ ": file data outside the file")
       // [ELF14]
-      else if emod_int(ph.vaddr, 4) != 0 then Some("segment " ^ h ^ ": p_vaddr not 4-byte aligned")
+      else if zkvm_is_exec(ph) & emod_int(ph.vaddr, 4) != 0 then Some("segment " ^ h ^ ": p_vaddr not 4-byte aligned")
       // [ELF13]
       else if not(unsigned(space.base) <= ph.vaddr &
                   ph.vaddr + ph.memsz <= unsigned(space.base) + unsigned(space.size)) then
@@ -457,33 +488,16 @@ function zkvm_exec_undecodable(b, phs) =
     },
   }
 
-// [LAY1] segments must lie in the profile's memory regions
-// Paint each non-empty segment's pages over memory pages, checking each page in increasing order:
-// it must be memory or already hold a segment with the same permission.
-val zkvm_paint_segments : (list(zkvm_pages), list(zkvm_phdr)) -> result(list(zkvm_pages), string)
-function zkvm_paint_segments(ps, phs) =
+// [LAY1] Only loadable memory may be re-mapped with segment permissions.
+val zkvm_paint_segments : (list(zkvm_interval), list(zkvm_phdr)) -> result(list(zkvm_interval), string)
+function zkvm_paint_segments(rs, phs) =
   match phs {
-    [||] => Ok(ps),
-    ph :: rest => if ph.memsz == 0 then zkvm_paint_segments(ps, rest) else {
-      let perm = zkvm_seg_perm(ph.flags);
-      let first = ediv_int(ph.vaddr, zkvm_page);
-      let last = ediv_int(ph.vaddr + ph.memsz - 1, zkvm_page);
-      foreach (pg from first to last) {
-        let ok : bool = match zkvm_page_at(ps, pg) {
-          Some(q) => q.painter == ZKVM_PAINT_RAM | (q.painter == ZKVM_PAINT_SEGMENT & q.perm == perm),
-          None() => false,
-        };
-        if not(ok) then {
-          let shared : bool = match zkvm_page_at(ps, pg) {
-            Some(q) => q.painter == ZKVM_PAINT_SEGMENT,
-            None() => false,
-          };
-          let at = hex_str(pg * zkvm_page);
-          if shared then return Err("page " ^ at ^ " shared by segments with different permissions")
-          else return Err("segment page " ^ at ^ " outside memory")
-        }
-      };
-      zkvm_paint_segments(zkvm_paint(ps, ph.vaddr, ph.memsz, perm, ZKVM_PAINT_SEGMENT), rest)
+    [||] => Ok(rs),
+    ph :: rest => {
+      let hi = ph.vaddr + ph.memsz;
+      if not(zkvm_ram_covers(rs, ph.vaddr, hi)) then
+        Err("segment " ^ hex_str(ph.vaddr) ^ " outside loadable memory")
+      else zkvm_paint_segments(zkvm_paint(rs, ph.vaddr, hi, zkvm_seg_perm(ph.flags), ZKVM_SEGMENT), rest)
     },
   }
 
@@ -509,6 +523,10 @@ function zkvm_first_missing(syms, names) =
 val zkvm_validate : forall 'len, 'len >= 0.
   (zkvm_memory_profile, vector('len, bits(8))) -> result(zkvm_image, string)
 function zkvm_validate(p, b) = {
+  match zkvm_profile_error(p) {
+    Some(m) => return Err("invalid profile: " ^ m),
+    None() => (),
+  };
   let size = length(b);
   // Header.
   // [ELF2][ELF31][ELF32] each check rejects before any machine state exists; e_flags is not read.
@@ -545,23 +563,25 @@ function zkvm_validate(p, b) = {
     Some(boot) => if elf.entry != unsigned(boot) then return Err("e_entry differs from the fixed boot address"),
     None() => (),
   };
-  // Memory map: input, memory and stack, then segments.
-  var ps : list(zkvm_pages) = [||];
-  ps = zkvm_paint(ps, unsigned(p.input.base), unsigned(p.input.size), ZKVM_PERM_R, ZKVM_PAINT_INPUT);
-  ps = zkvm_paint_all(ps, p.memory);
-  ps = zkvm_paint(ps, unsigned(p.stack.base), unsigned(p.stack.size), ZKVM_PERM_RW, ZKVM_PAINT_STACK);
-  match zkvm_paint_segments(ps, loads) {
-    Ok(ps') => ps = ps',
+  var rs : list(zkvm_interval) = zkvm_paint_all([||], p.memory);
+  if p.stack.size != zeros() then {
+    let guard = zkvm_stack_guard(p);
+    rs = zkvm_unpaint(rs, unsigned(guard.base), zkvm_range_end(guard));
+    rs = zkvm_paint(rs, unsigned(p.stack.base), zkvm_range_end(p.stack), ZKVM_PERM_RW, ZKVM_STACK)
+  };
+  rs = zkvm_paint(rs, unsigned(p.input.base), zkvm_range_end(p.input), ZKVM_PERM_R, ZKVM_INPUT);
+  match zkvm_paint_segments(rs, loads) {
+    Ok(mapped) => rs = mapped,
     Err(m) => return Err(m),
   };
-  // [GUA3][GUA4]
-  if zkvm_maps_into(ps, zkvm_null_page) then return Err("null page is mapped");
-  // [GUA8]
-  if zkvm_maps_into(ps, zkvm_stack_guard(p)) then return Err("stack guard page is mapped");
+  // [GUA3][GUA4][GUA8]
+  if zkvm_maps_into(rs, zkvm_null_page) then return Err("null guard is mapped");
+  if p.stack.size != zeros() & zkvm_maps_into(rs, zkvm_stack_guard(p)) then
+    return Err("stack guard is mapped");
   // Symbols the loader binds.
   match zkvm_first_missing(elf.symbols, zkvm_required_symbols) {
     Some(n) => return Err("missing symbol " ^ n),
     None() => (),
   };
-  Ok(struct { elf = elf, regions = zkvm_regions_of(zkvm_sort_pages(ps)) })
+  Ok(struct { elf = elf, regions = zkvm_regions_of(rs) })
 }
