@@ -225,4 +225,29 @@ theorem accepted_elf_boot_guards_unmapped (profile : MemoryProfile) (elf input :
   · exact noWrap
   · exact overlap
 
+/-- No compiled PMA region can give both write and execute access. -/
+theorem coalesced_pma_regions_preserve_wx (regions : List zkvm_region) :
+    ∀ region ∈ zkvm_pma_regions regions,
+      ¬ (region.attributes.writable = true ∧ region.attributes.executable = true) := by
+  intro region member
+  rw [pma_regions_follow_coalesced_map] at member
+  obtain ⟨source, _, rfl⟩ := List.mem_map.mp member
+  obtain ⟨_, _, _, writable, executable⟩ := pma_region_permissions source
+  rintro ⟨write, execute⟩
+  have written := writable.mp write
+  have executed := executable.mp execute
+  simp [written] at executed
+
+/-- Every accepted ELF with fitting input boots with W^X in its actual PMA map. -/
+theorem accepted_elf_boot_respects_wx (profile : MemoryProfile) (elf input : ByteArray)
+    (gprs : Gprs) (image : Image)
+    (accepted : zkvm_validate profile (byteVector elf) = .Ok image)
+    (fits : input.size ≤ profile.input.size.toNat) :
+    ∃ final, boot profile elf input gprs = .ok final ∧ WXRespected final := by
+  have valid : validate profile elf = .ok image := by simp [validate, accepted]
+  have sizes := validated_sizes_fit_segment_memory profile (byteVector elf) image accepted
+  obtain ⟨final, booted, mapped⟩ := validated_image_boots profile elf input gprs image valid sizes fits
+  refine ⟨final, booted, ?_⟩
+  simpa [WXRespected, pmaRegions, regOr, mapped] using coalesced_pma_regions_preserve_wx image.regions
+
 end ZkvmRef

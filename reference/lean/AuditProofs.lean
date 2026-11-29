@@ -121,3 +121,5 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.paint_segments_keeps_intervals_within
 #audit_proof ZkvmRef.bounded_profile_intervals
 #audit_proof ZkvmRef.accepted_elf_boot_guards_unmapped
+#audit_proof ZkvmRef.coalesced_pma_regions_preserve_wx
+#audit_proof ZkvmRef.accepted_elf_boot_respects_wx
