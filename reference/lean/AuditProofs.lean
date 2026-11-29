@@ -33,3 +33,4 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.failure_code_never_success
 #audit_proof ZkvmRef.halts_from_unique
 #audit_proof ZkvmRef.profile_accepts_well_formed
+#audit_proof ZkvmRef.entry_in_exec_iff
