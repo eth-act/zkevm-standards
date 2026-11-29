@@ -1,6 +1,6 @@
 import ZkvmRef.ProtectionSpec
 
-open LeanRV64DExecutable.Functions
+open LeanRV64DExecutable.Functions Sail
 
 namespace ZkvmRef
 
@@ -101,5 +101,46 @@ theorem unpaint_removes_interval (regions : List zkvm_interval) (lo hi addr : In
         split
         · split <;> simp_all [List.mem_cons]
         · split <;> simp_all [List.mem_cons]
+
+private theorem no_overlap (a b : zkvm_range) (h : SeparateRanges a b) :
+    zkvm_range_overlaps a b = false := by
+  cases observed : zkvm_range_overlaps a b
+  · rfl
+  · exact False.elim (h ((range_overlaps_iff _ _).mp observed))
+
+/-- A profile meeting the independent range contract clears the compiled
+profile checker, including the zero-sized and reserved-stack cases. -/
+theorem profile_accepts_well_formed (p : MemoryProfile) (well : ProfileWellFormed p) :
+    zkvm_profile_error p = none := by
+  rcases well with ⟨nonempty, limit, memory, memOK, input, stack, nullInput, nullStack, separate, guard⟩
+  have ranges := (loadable_memory_iff _ _).mpr memOK
+  have inputBounds := (range_inside_iff _ _).mpr input
+  have stackBounds := (range_inside_iff _ _).mpr stack
+  have inputClear : zkvm_range_overlaps p.input zkvm_null_page = false := no_overlap _ _ nullInput
+  have stackClear : zkvm_range_overlaps p.stack zkvm_null_page = false := no_overlap _ _ nullStack
+  have apart := no_overlap _ _ separate
+  have endOK : ¬ 18446744073709551616 < zkvm_range_end p.address_space := by
+    rw [range_endpoint_exact]
+    exact Int.not_lt.mpr limit
+  have noEmpty : p.address_space.size ≠ 0#64 := nonempty
+  have z : (zeros : BitVec 64) = 0#64 := rfl
+  cases mem : p.memory with
+  | nil => exact (memory mem).elim
+  | cons region regions =>
+    rw [mem] at ranges
+    by_cases stackEmpty : p.stack.size = 0#64
+    · simp [zkvm_profile_error, z, noEmpty, endOK, mem, ranges, inputBounds, stackBounds,
+            inputClear, stackClear, apart, stackEmpty, LeanRV64DExecutable.Functions.not] <;> rfl
+    · obtain ⟨guardSize, guardBounds, guardSeparate⟩ := guard stackEmpty
+      have guardStart : ¬ Sail.BitVec.toNatInt p.stack.base < Sail.BitVec.toNatInt zkvm_page_size := by
+        change ¬ (p.stack.base.toNat : Int) < 4096
+        omega
+      have guardInside : zkvm_range_in_space (zkvm_stack_guard p) p.address_space = true :=
+        (range_inside_iff _ _).mpr guardBounds
+      have guardClear : zkvm_range_overlaps p.input (zkvm_stack_guard p) = false :=
+        no_overlap _ _ guardSeparate
+      simp [zkvm_profile_error, z, noEmpty, endOK, mem, ranges, inputBounds, stackBounds,
+            inputClear, stackClear, apart, stackEmpty, guardStart, guardInside, guardClear,
+            LeanRV64DExecutable.Functions.not] <;> rfl
 
 end ZkvmRef
