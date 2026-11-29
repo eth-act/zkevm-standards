@@ -123,3 +123,6 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.accepted_elf_boot_guards_unmapped
 #audit_proof ZkvmRef.coalesced_pma_regions_preserve_wx
 #audit_proof ZkvmRef.accepted_elf_boot_respects_wx
+#audit_proof ZkvmRef.accelerator_invalid_encoding_skips_stores
+#audit_proof ZkvmRef.accelerator_failed_return_updates_abi_only
+#audit_proof ZkvmRef.accelerator_bridge_has_canonical_status
