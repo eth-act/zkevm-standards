@@ -11,6 +11,47 @@ theorem exit_hook_selects_c_int (a0 : BitVec 64) :
   have zero : (zeros : BitVec 32) = 0 := rfl
   simp [zkvm_exit, zero]
 
+private theorem read_halt_register (s : MState) (halt : Option zkvm_outcome)
+    (h : s.regs.get? Register.zkvm_halt = some halt) :
+    (Sail.readReg Register.zkvm_halt).run s = .ok halt s := by
+  unfold Sail.readReg PreSail.readReg
+  rw [EStateM.run_bind]
+  rw [show (get : SailM MState).run s = .ok s s from rfl]
+  simp only [h]
+  rfl
+
+theorem exit_matches_c_int (state : MState) (a0 : BitVec 64)
+    (running : state.regs.get? Register.zkvm_halt = some none) :
+    let code := a0.truncate 32
+    let halted := if code = 0 then zkvm_outcome.ZKVM_Success () else zkvm_outcome.ZKVM_Failure code
+    runM (zkvm_exit code) state =
+      .ok ((), {state with regs := state.regs.insert Register.zkvm_halt (some halted)}) := by
+  intro code halted
+  rw [exit_hook_selects_c_int]
+  unfold zkvm_halt_with runM
+  rw [EStateM.run_bind, read_halt_register state none running]
+  rfl
+
+
+theorem private_exit_hook_halts (state : MState) (a0 : BitVec 64)
+    (readArg : (rX (regno.Regno 10)).run state = .ok a0 state)
+    (running : state.regs.get? Register.zkvm_halt = some none) :
+    let code := a0.truncate 32
+    let halted := if code = 0 then zkvm_outcome.ZKVM_Success () else zkvm_outcome.ZKVM_Failure code
+    runM (zkvm_ref_exit ()) state =
+      .ok ((), {state with regs := state.regs.insert Register.zkvm_halt (some halted)}) := by
+  intro code halted
+  unfold zkvm_ref_exit runM
+  rw [EStateM.run_bind, readArg]
+  exact exit_matches_c_int state a0 running
+
+theorem step_after_halt_has_no_successor (state : MState) (halt : zkvm_outcome)
+    (finished : state.regs.get? Register.zkvm_halt = some (some halt)) :
+    ∃ reason, step state = .error reason := by
+  unfold step runM zkvm_step
+  rw [EStateM.run_bind, read_halt_register state (some halt) finished]
+  exact ⟨_, rfl⟩
+
 private theorem runFinal_of_halt (fuel : Nat) (s : MState) (o : zkvm_outcome)
     (h : haltOf s = some o) :
     runFinal fuel s = (⟨.ofHalt o, output s⟩, s) := by
