@@ -65,3 +65,7 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.unpaint_preserves_ordered_disjoint
 #audit_proof ZkvmRef.loader_byte_write_exact
 #audit_proof ZkvmRef.loader_disjoint_byte_writes_commute
+#audit_proof ZkvmRef.loader_byte_loop_refines
+#audit_proof ZkvmRef.provide_input_exact
+#audit_proof ZkvmRef.oversized_input_leaves_state
+#audit_proof ZkvmRef.segment_loading_refines

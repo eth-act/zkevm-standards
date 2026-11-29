@@ -47,4 +47,28 @@ def LoaderCorrect (p : MemoryProfile) : Prop :=
     SegmentsLoaded bytes img s ∧ PcAtEntry img s ∧ GuardsUnmapped p s ∧ WXRespected s ∧
       ExecMatchesProfile p s
 
+/-- File bytes are extended with zero outside the supplied vector. -/
+def sourceByte {length : Nat} (file : Vector (BitVec 8) length) (offset : Int) : BitVec 8 :=
+  if 0 ≤ offset ∧ offset < length then file[offset.toNat]! else 0
+
+/-- Pure memory updates for the loader stream, using the architectural address width. -/
+abbrev ByteMemory := Std.ExtHashMap Nat (BitVec 8)
+
+def writeAtOffset {length : Nat} (file : Vector (BitVec 8) length) (offset : Int)
+    (addressAndMemory : BitVec 64 × ByteMemory) (i : Nat) : BitVec 64 × ByteMemory :=
+  let (address, mem) := addressAndMemory
+  (Sail.BitVec.addInt address 1, mem.insert address.toNat (sourceByte file (offset + i)))
+
+/-- The file slice precedes the zero tail for every loadable header. -/
+def segmentFileWrites {length : Nat} (file : Vector (BitVec 8) length)
+    (previous : ByteMemory) (segment : zkvm_phdr) : ByteMemory :=
+  if segment.ptype = 1 then
+    let withFile := List.foldl (writeAtOffset file segment.offset)
+      (to_bits_truncate segment.vaddr, previous) (List.range' 0 segment.filesz.toNat)
+    let withBss := List.foldl (writeAtOffset file length)
+      (to_bits_truncate (segment.vaddr + segment.filesz), withFile.2)
+      (List.range' 0 (segment.memsz - segment.filesz).toNat)
+    withBss.2
+  else previous
+
 end ZkvmRef
