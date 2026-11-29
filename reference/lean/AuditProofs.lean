@@ -108,3 +108,9 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.pma_has_no_matching_region_at_gap
 #audit_proof ZkvmRef.pma_missing_region_faults
 #audit_proof ZkvmRef.physical_access_gap_faults
+#audit_proof ZkvmRef.coalescing_preserves_byte_permissions
+#audit_proof ZkvmRef.guard_overlap_iff
+#audit_proof ZkvmRef.coalesced_map_preserves_guard
+#audit_proof ZkvmRef.pma_regions_follow_coalesced_map
+#audit_proof ZkvmRef.guard_byte_has_no_pma_match
+#audit_proof ZkvmRef.validated_sizes_and_guard_map

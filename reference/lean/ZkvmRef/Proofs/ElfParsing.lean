@@ -113,11 +113,16 @@ private theorem parse_headers_return {length : Nat} (file : Vector (BitVec 8) le
 
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 4000000 in
-/-- Successful validation sends only nonnegative file lengths bounded by their memory segments to installation. -/
-theorem validated_sizes_fit_segment_memory {length : Nat} (profile : MemoryProfile)
+/-- Successful validation checks the file length of each loadable header and
+runs the guard checks on the intervals supplied to the coalescer. -/
+theorem validated_sizes_and_guard_map {length : Nat} (profile : MemoryProfile)
     (file : Vector (BitVec 8) length) (image : Image)
     (accepted : zkvm_validate profile file = .Ok image) :
-    ∀ header ∈ image.elf.phdrs, header.ptype = 1 → 0 ≤ header.filesz ∧ header.filesz ≤ header.memsz := by
+    (∀ header ∈ image.elf.phdrs, header.ptype = 1 → 0 ≤ header.filesz ∧ header.filesz ≤ header.memsz) ∧
+      ∃ intervals : List zkvm_interval, image.regions = zkvm_regions_of intervals ∧
+        zkvm_maps_into intervals zkvm_null_page = false ∧
+        (profile.stack.size ≠ (zeros : BitVec 64) →
+          zkvm_maps_into intervals (zkvm_stack_guard profile) = false) := by
   obtain ⟨headers, parsed, unsigned⟩ := parse_headers_return file (zkvm_rd file 32 8) (zkvm_rd file 56 2)
   unfold zkvm_validate ExceptM.run at accepted
   simp at accepted
@@ -192,9 +197,22 @@ theorem validated_sizes_fit_segment_memory {length : Nat} (profile : MemoryProfi
         · simp [stackGuardMapped] at accepted
         simp [stackGuardMapped] at accepted
         cases accepted
-        intro header member load
-        have inLoad := (load_headers_iff header headers).mpr ⟨member, load⟩
-        exact ⟨unsigned header member, (checked_segment_ends_in_file _ _ _ checked header inLoad).1⟩
+        constructor
+        · intro header member load
+          have inLoad := (load_headers_iff header headers).mpr ⟨member, load⟩
+          exact ⟨unsigned header member, (checked_segment_ends_in_file _ _ _ checked header inLoad).1⟩
+        · refine ⟨map, rfl, ?_, ?_⟩
+          · cases status : zkvm_maps_into map zkvm_null_page <;> simp_all
+          · intro hasStack
+            cases status : zkvm_maps_into map (zkvm_stack_guard profile)
+            · rfl
+            · exact False.elim (stackGuardMapped ⟨hasStack, status⟩)
+
+theorem validated_sizes_fit_segment_memory {length : Nat} (profile : MemoryProfile)
+    (file : Vector (BitVec 8) length) (image : Image)
+    (accepted : zkvm_validate profile file = .Ok image) :
+    ∀ header ∈ image.elf.phdrs, header.ptype = 1 → 0 ≤ header.filesz ∧ header.filesz ≤ header.memsz :=
+  (validated_sizes_and_guard_map profile file image accepted).1
 
 private def accumulateWord {length : Nat} (file : Vector (BitVec 8) length)
     (offset index value : Int) : Int :=
