@@ -107,7 +107,6 @@ function zkvm_memory_ok(rs, space) =
   match rs {
     [||] => true,
     r :: rest => r.size != zeros() & zkvm_range_in_space(r, space) &
-      not(zkvm_range_overlaps(r, zkvm_null_page)) &
       not(zkvm_range_overlaps_any(r, rest)) & zkvm_memory_ok(rest, space),
   }
 
@@ -390,6 +389,9 @@ function zkvm_validate(p, b) = {
     None() => (),
   };
   var rs : list(zkvm_interval) = zkvm_paint_all([||], p.memory);
+  // A vendor's addressable RAM may include the null guard. Reserve those
+  // bytes before admitting any segment, just as for an adjacent stack guard.
+  rs = zkvm_unpaint(rs, unsigned(zkvm_null_page.base), zkvm_range_end(zkvm_null_page));
   if p.stack.size != zeros() then {
     let guard = zkvm_stack_guard(p);
     rs = zkvm_unpaint(rs, unsigned(guard.base), zkvm_range_end(guard));

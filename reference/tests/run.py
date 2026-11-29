@@ -52,7 +52,7 @@ def report(name, ok, detail=""):
 
 
 def profile_path(profile):
-    return REF / "memory-profiles" / f"{profile}.json"
+    return profile if isinstance(profile, pathlib.Path) else REF / "memory-profiles" / f"{profile}.json"
 
 
 def link(src, ld, archive, elf):
@@ -322,6 +322,23 @@ def main():
         struct.pack_into("<Q", data, target + 16, start)
 
     validation("unaligned-data-in-text-page", patched(share_text_page), (0, "OK"))
+    # Admit a profile with RAM starting inside the null guard, but never install
+    # those bytes. A segment beginning there cannot load even when it ends past it.
+    null_profile = BUILD / "ram-overlapping-null-guard.json"
+    profile = json.loads(profile_path("reference-x").read_text())
+    profile["address_space"] = {"base": "0x400", "size": "0xfffffc00"}
+    profile["memory"].append({"base": "0x400", "size": "0x4000"})
+    null_profile.write_text(json.dumps(profile))
+    def relocate_empty_loads(data, loads):
+        for header in loads:
+            if struct.unpack_from("<Q", data, header + 40)[0] == 0:
+                struct.pack_into("<Q", data, header + 16, 0x1000)
+
+    validation("ram-overlapping-null-guard", patched(relocate_empty_loads), (0, "OK"), null_profile)
+    validation("load-crosses-null-guard", patched(both(relocate_empty_loads, both(
+        phdr_field(3, 16, "<Q", lambda _: 0x800),
+        phdr_field(3, 40, "<Q", lambda n: max(n, 4096))))),
+        (2, "REJECT segment 0x800 outside loadable memory"), null_profile)
     rejection("unaligned-executable-segment", patched(phdr_field(0, 16, "<Q", lambda v: v + 1)),
               "segment 0x80000001: p_vaddr not 4-byte aligned")
     clear_sections = both(put("<Q", 40, 0), put("<H", 58, 0), put("<H", 60, 0), put("<H", 62, 0))
