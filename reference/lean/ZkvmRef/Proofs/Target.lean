@@ -1,4 +1,4 @@
-import ZkvmRef.Run
+import ZkvmRef.Proofs.Run
 
 open Sail LeanRV64DExecutable.Functions
 
@@ -10,21 +10,12 @@ theorem temporary_pma_has_lowest_priority (regions : List PMA_Region) (extra : P
   | nil => rfl
   | cons r rest ih => simp [zkvm_append_pma, ih]
 
-private theorem read_register {r : Register} (state : MState) (value : RegisterType r)
-    (stored : state.regs.get? r = some value) :
-    (Sail.readReg r).run state = .ok value state := by
-  unfold Sail.readReg PreSail.readReg
-  rw [EStateM.run_bind]
-  rw [show (get : SailM MState).run state = .ok state state from rfl]
-  simp only [stored]
-  rfl
-
 theorem misaligned_pc_skips_data_access_decode (state : MState) (pc : BitVec 64)
     (pcInState : state.regs.get? Register.PC = some pc)
     (misaligned : Sail.BitVec.extractLsb pc 1 0 ≠ 0#2) :
     (zkvm_data_access ()).run state = .ok none state := by
   unfold zkvm_data_access
-  rw [EStateM.run_bind, read_register state pc pcInState]
+  rw [EStateM.run_bind, read_register_value (r := Register.PC) state pc pcInState]
   simp only [bne_iff_ne, if_pos misaligned]
   rfl
 
@@ -91,15 +82,15 @@ theorem jalr_halfword_traps (state : MState) (imm : BitVec 12) (rs1 rd : regidx)
   have jmp := jump_to_halfword_traps state target (clearing_bit_zero _)
     ((clearing_bit_zero_preserves_bit_one _).trans halfword) uncompressed
   unfold execute_JALR get_next_pc
-  simp only [EStateM.run_bind, elp, read_register (r := Register.nextPC) state next nextStored, baseRead]
+  simp only [EStateM.run_bind, elp, read_register_value (r := Register.nextPC) state next nextStored, baseRead]
   rw [show (pure (base + sign_extend imm) : SailM (BitVec 64)).run state =
     .ok (base + sign_extend imm) state from rfl]
   dsimp only
   rw [jmp]
   unfold memory_exception trap bits_of_virtaddr
   simp only [EStateM.run_bind,
-    read_register (r := Register.cur_privilege) state privilege privilegeStored,
-    read_register (r := Register.PC) state pc pcStored]
+    read_register_value (r := Register.cur_privilege) state privilege privilegeStored,
+    read_register_value (r := Register.PC) state pc pcStored]
   rfl
 
 end ZkvmRef

@@ -11,13 +11,13 @@ theorem exit_hook_selects_c_int (a0 : BitVec 64) :
   have zero : (zeros : BitVec 32) = 0 := rfl
   simp [zkvm_exit, zero]
 
-private theorem read_halt_register (s : MState) (halt : Option zkvm_outcome)
-    (h : s.regs.get? Register.zkvm_halt = some halt) :
-    (Sail.readReg Register.zkvm_halt).run s = .ok halt s := by
+theorem read_register_value {r : Register} (state : MState) (value : RegisterType r)
+    (stored : state.regs.get? r = some value) :
+    (Sail.readReg r).run state = .ok value state := by
   unfold Sail.readReg PreSail.readReg
   rw [EStateM.run_bind]
-  rw [show (get : SailM MState).run s = .ok s s from rfl]
-  simp only [h]
+  rw [show (get : SailM MState).run state = .ok state state from rfl]
+  simp only [stored]
   rfl
 
 theorem exit_matches_c_int (state : MState) (a0 : BitVec 64)
@@ -29,7 +29,7 @@ theorem exit_matches_c_int (state : MState) (a0 : BitVec 64)
   intro code halted
   rw [exit_hook_selects_c_int]
   unfold zkvm_halt_with runM
-  rw [EStateM.run_bind, read_halt_register state none running]
+  rw [EStateM.run_bind, read_register_value (r := Register.zkvm_halt) state none running]
   rfl
 
 
@@ -49,7 +49,7 @@ theorem step_after_halt_has_no_successor (state : MState) (halt : zkvm_outcome)
     (finished : state.regs.get? Register.zkvm_halt = some (some halt)) :
     ∃ reason, step state = .error reason := by
   unfold step runM zkvm_step
-  rw [EStateM.run_bind, read_halt_register state (some halt) finished]
+  rw [EStateM.run_bind, read_register_value (r := Register.zkvm_halt) state (some halt) finished]
   exact ⟨_, rfl⟩
 
 private theorem runFinal_of_halt (fuel : Nat) (s : MState) (o : zkvm_outcome)
