@@ -1,6 +1,15 @@
 import ZkvmRef.Run
 
+open LeanRV64DExecutable.Functions
+
 namespace ZkvmRef
+
+/-- The generated exit hook interprets only the low 32 bits of the ABI register. -/
+theorem exit_hook_selects_c_int (a0 : BitVec 64) :
+    zkvm_exit (a0.truncate 32) =
+      zkvm_halt_with (if a0.truncate 32 = 0 then .ZKVM_Success () else .ZKVM_Failure (a0.truncate 32)) := by
+  have zero : (zeros : BitVec 32) = 0 := rfl
+  simp [zkvm_exit, zero]
 
 private theorem runFinal_of_halt (fuel : Nat) (s : MState) (o : zkvm_outcome)
     (h : haltOf s = some o) :

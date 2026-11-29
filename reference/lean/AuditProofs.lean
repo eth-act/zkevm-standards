@@ -18,5 +18,12 @@ elab "#audit_proof " theoremName:ident : command => do
 
 #audit_proof ZkvmRef.run_terminal_stable
 #audit_proof ZkvmRef.run_terminal_unique
+#audit_proof ZkvmRef.exit_hook_selects_c_int
 #audit_proof ZkvmRef.guest_loads_iff_validate_ok
 #audit_proof ZkvmRef.never_stuck_excludes_model_error
+#audit_proof ZkvmRef.intervals_overlap_iff
+#audit_proof ZkvmRef.range_endpoint_exact
+#audit_proof ZkvmRef.type1_accepted_implies_success_statement
+#audit_proof ZkvmRef.type2_accepted_implies_matching_code
+#audit_proof ZkvmRef.failure_code_never_success
+#audit_proof ZkvmRef.halts_from_unique
