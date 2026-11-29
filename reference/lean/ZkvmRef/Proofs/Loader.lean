@@ -280,6 +280,19 @@ theorem segment_loading_refines {length : Nat} (state : MState) (file : Vector (
         simp [zkvm_is_load, show ZKVM_PT_LOAD = 1 from rfl, load]
       simp [zkvm_write_segments, skip, List.foldl_cons, segmentFileWrites, load, ih _ restBounds]
 
+def resetControls (state : MState) :=
+  (state.regs.get? Register.misa, state.regs.get? Register.mstatus, state.regs.get? Register.mseccfg)
+
+theorem gpr_write_preserves_reset_controls (state : MState) (word : BitVec 64) :
+    ∀ register : Fin 32, ∃ final,
+      (wX (.Regno register.val) word).run state = .ok () final ∧
+      resetControls final = resetControls state := by
+  simp only [Fin.forall_fin_succ, Fin.forall_fin_zero]
+  repeat' first
+    | (refine ⟨_, rfl, ?_⟩; simp [resetControls, Std.ExtDHashMap.get?_insert, beq_iff_eq])
+    | exact True.intro
+    | constructor
+
 private theorem write_register (state : MState) (r : Register) (value : RegisterType r) :
     (Sail.writeReg r value).run state = .ok () {state with regs := state.regs.insert r value} := rfl
 
@@ -296,43 +309,119 @@ private theorem read_reg_run (state : MState) (r : Register) :
 
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 4000000 in
-theorem concrete_model_init_returns : ∃ state, (sail_model_init ()).run (default : MState) = .ok () state := by
+theorem model_init_seeds_reset_controls : ∃ state,
+    (sail_model_init ()).run (default : MState) = .ok () state ∧
+    (resetControls state).1.isSome ∧ (resetControls state).2.1.isSome ∧ (resetControls state).2.2.isSome := by
   unfold sail_model_init
   simp [EStateM.run_bind, write_register,
     legalize_senvcfg, legalize_mseccfg, legalize_menvcfg,
     currentlyEnabled.eq_def, hartSupports.eq_def, LeanRV64DExecutable.Functions.not,
     Sail.assert, PreSail.assert, to_bits_checked, get_slice_int, initialize_registers, Sail.BitVec.toNatInt]
   repeat' (rw [read_reg_run]; simp [Std.ExtDHashMap.get?_insert, beq_iff_eq])
+  simp [resetControls, Std.ExtDHashMap.get?_insert, beq_iff_eq]
 
-private theorem finite_gpr_total (state : MState) (word : BitVec 64) :
-    ∀ register : Fin 32, ∃ final, (wX (.Regno register.val) word).run state = .ok () final := by
-  simp only [Fin.forall_fin_succ, Fin.forall_fin_zero]
-  repeat' first | exact ⟨_, rfl⟩ | exact True.intro | constructor
-
-theorem gpr_write_returns (state : MState) (number : Nat) (valid : number < 32) (word : BitVec 64) :
-    ∃ final, (wX (.Regno number) word).run state = .ok () final :=
-  finite_gpr_total state word ⟨number, valid⟩
-
-private theorem gpr_loop_returns (state : MState) (gprs : Gprs) (registers : List (Fin 31)) :
+private theorem gpr_loop_preserves_reset_controls (state : MState) (gprs : Gprs) (registers : List (Fin 31)) :
     ∃ final, (forIn registers () (fun (i : Fin 31) _ => do
       wX (.Regno (i.val + 1)) (gprs i)
-      pure (ForInStep.yield ())) : SailM Unit).run state = .ok () final := by
+      pure (ForInStep.yield ())) : SailM Unit).run state = .ok () final ∧ resetControls final = resetControls state := by
   induction registers generalizing state with
-  | nil => exact ⟨state, rfl⟩
+  | nil => exact ⟨state, rfl, rfl⟩
   | cons i rest ih =>
-    obtain ⟨next, written⟩ := gpr_write_returns state (i.val + 1) (by have within := i.isLt; omega) (gprs i)
+    obtain ⟨next, written, preserved⟩ := gpr_write_preserves_reset_controls state (gprs i)
+      ⟨i.val + 1, by have within := i.isLt; omega⟩
+    obtain ⟨final, done, after⟩ := ih next
     rw [List.forIn_cons]
     simp only [EStateM.run_bind, written]
-    exact ih next
+    exact ⟨final, done, after.trans preserved⟩
 
 /-- The pinned model initializes successfully for every permitted choice of guest GPRs. -/
+theorem initial_has_reset_controls (gprs : Gprs) : ∃ state, initial gprs = .ok state ∧
+    (resetControls state).1.isSome ∧ (resetControls state).2.1.isSome ∧ (resetControls state).2.2.isSome := by
+  obtain ⟨initialized, started, seeds⟩ := model_init_seeds_reset_controls
+  obtain ⟨state, registers, preserved⟩ := gpr_loop_preserves_reset_controls initialized gprs (List.finRange 31)
+  refine ⟨state, ?_, ?_⟩
+  · unfold initial runM
+    simp only [EStateM.run_bind, started]
+    rw [registers]
+    rfl
+  · simpa only [preserved] using seeds
+
+theorem concrete_model_init_returns : ∃ state, (sail_model_init ()).run (default : MState) = .ok () state := by
+  obtain ⟨state, initialized, _⟩ := model_init_seeds_reset_controls
+  exact ⟨state, initialized⟩
+
+theorem gpr_write_returns (state : MState) (number : Nat) (valid : number < 32) (word : BitVec 64) :
+    ∃ final, (wX (.Regno number) word).run state = .ok () final := by
+  obtain ⟨final, written, _⟩ := gpr_write_preserves_reset_controls state word ⟨number, valid⟩
+  exact ⟨final, written⟩
+
 theorem initial_returns (gprs : Gprs) : ∃ state, initial gprs = .ok state := by
-  obtain ⟨initialized, started⟩ := concrete_model_init_returns
-  obtain ⟨state, registers⟩ := gpr_loop_returns initialized gprs (List.finRange 31)
-  refine ⟨state, ?_⟩
-  unfold initial runM
-  simp only [EStateM.run_bind, started]
-  rw [registers]
+  obtain ⟨state, initialized, _⟩ := initial_has_reset_controls gprs
+  exact ⟨state, initialized⟩
+
+private abbrev PmpConfiguration := RegisterType Register.pmpcfg_n
+
+private def resetPmpEntry (previous : PmpConfiguration) (index : Nat) : PmpConfiguration :=
+  vectorUpdate previous index
+    (_update_Pmpcfg_ent_L
+      (_update_Pmpcfg_ent_A previous[index]! (pmpAddrMatchType_encdec_forwards .OFF)) 0#1)
+
+private def resetPmpBody (index : Nat) (_ : Unit) : SailM (ForInStep Unit) := do
+  let current ← Sail.readReg Register.pmpcfg_n
+  let prior ← Sail.readReg Register.pmpcfg_n
+  let next ← Sail.writeReg Register.pmpcfg_n
+    (vectorUpdate current (Int.ofNat index).toNat
+      (_update_Pmpcfg_ent_L
+        (_update_Pmpcfg_ent_A prior[(Int.ofNat index)]! (pmpAddrMatchType_encdec_forwards .OFF)) 0#1))
+  pure (.yield next)
+
+private theorem reset_pmp_body_total (state : MState) (index : Nat) (current : PmpConfiguration)
+    (configured : state.regs.get? Register.pmpcfg_n = some current) :
+    (resetPmpBody index ()).run state =
+      .ok (.yield ()) {state with regs := state.regs.insert Register.pmpcfg_n (resetPmpEntry current index)} := by
+  unfold resetPmpBody
+  simp only [EStateM.run_bind, read_register_value (r := Register.pmpcfg_n) state current configured]
+  rfl
+
+private theorem reset_pmp_list_total (state : MState) (indices : List Nat) (current : PmpConfiguration)
+    (configured : state.regs.get? Register.pmpcfg_n = some current) :
+    ∃ after value, (forIn indices () resetPmpBody).run state = .ok () after ∧
+      after.mem = state.mem ∧
+      after.regs.get? Register.pmpcfg_n = some value ∧
+      ∀ r : Register, r ≠ Register.pmpcfg_n → after.regs.get? r = state.regs.get? r := by
+  induction indices generalizing state current with
+  | nil => exact ⟨state, current, rfl, rfl, configured, fun _ _ => rfl⟩
+  | cons index rest ih =>
+    let next := {state with regs := state.regs.insert Register.pmpcfg_n (resetPmpEntry current index)}
+    have nextPresent : next.regs.get? Register.pmpcfg_n = some (resetPmpEntry current index) :=
+      Std.ExtDHashMap.get?_insert_self
+    obtain ⟨after, value, updated, frame, check, outside⟩ := ih next _ nextPresent
+    refine ⟨after, value, ?_, frame, check, ?_⟩
+    · rw [List.forIn_cons, EStateM.run_bind, reset_pmp_body_total state index current configured]
+      exact updated
+    · intro r distinct
+      rw [outside r distinct]
+      simp [next, Std.ExtDHashMap.get?_insert, Ne.symm distinct]
+
+theorem reset_pmp_preserves_other_registers_and_memory (state : MState) (current : PmpConfiguration)
+    (configured : state.regs.get? Register.pmpcfg_n = some current) :
+    ∃ after value, (reset_pmp ()).run state = .ok () after ∧
+      after.mem = state.mem ∧
+      after.regs.get? Register.pmpcfg_n = some value ∧
+      ∀ r : Register, r ≠ Register.pmpcfg_n → after.regs.get? r = state.regs.get? r := by
+  obtain ⟨after, value, loop, frame, pmp, outside⟩ :=
+    reset_pmp_list_total state (List.range' 0 64) current configured
+  refine ⟨after, value, ?_, frame, pmp, outside⟩
+  unfold reset_pmp
+  change (do
+    let _ ← forIn (loader_range 64) () _
+    pure () : SailM Unit).run state = _
+  rw [loader_range_eq_list]
+  simp only [pure_bind]
+  change (do
+    let _ ← forIn (List.range' 0 64) () resetPmpBody
+    pure () : SailM Unit).run state = _
+  rw [EStateM.run_bind, loop]
   rfl
 
 end ZkvmRef

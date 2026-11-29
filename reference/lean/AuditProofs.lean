@@ -72,3 +72,7 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.concrete_model_init_returns
 #audit_proof ZkvmRef.gpr_write_returns
 #audit_proof ZkvmRef.initial_returns
+#audit_proof ZkvmRef.gpr_write_preserves_reset_controls
+#audit_proof ZkvmRef.model_init_seeds_reset_controls
+#audit_proof ZkvmRef.initial_has_reset_controls
+#audit_proof ZkvmRef.reset_pmp_preserves_other_registers_and_memory
