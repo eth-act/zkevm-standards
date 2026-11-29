@@ -196,4 +196,128 @@ theorem validated_sizes_fit_segment_memory {length : Nat} (profile : MemoryProfi
         have inLoad := (load_headers_iff header headers).mpr ⟨member, load⟩
         exact ⟨unsigned header member, (checked_segment_ends_in_file _ _ _ checked header inLoad).1⟩
 
+private def accumulateWord {length : Nat} (file : Vector (BitVec 8) length)
+    (offset index value : Int) : Int :=
+  value * 256 + (sourceByte file (offset + index)).toNat
+
+/-- The generated word read is the little-endian fold over the selected file bytes. -/
+theorem elf_read_is_byte_fold {length : Nat} (file : Vector (BitVec 8) length)
+    (offset count : Int) :
+    zkvm_rd file offset count =
+      (forIn (wordRange (count - 1)) 0
+        (fun index value => pure (.yield (accumulateWord file offset index value))) : Id Int).run := by
+  unfold zkvm_rd
+  simp only [bind_pure]
+  congr 2
+  funext index value
+  unfold accumulateWord sourceByte
+  simp [Sail.BitVec.toNatInt]
+  split <;> first | rfl | simp
+
+private theorem word_loop_eq {length₁ length₂ : Nat}
+    (first : Vector (BitVec 8) length₁) (second : Vector (BitVec 8) length₂)
+    (offset high cursor value : Int) (count : Nat)
+    (remaining : (cursor + 1).toNat = count)
+    (equalBytes : ∀ index ∈ wordRange high, sourceByte first (offset + index) = sourceByte second (offset + index)) :
+    (IntRange.forIn'.loop (m := Id) (wordRange high)
+      (fun index _ value => pure (.yield (accumulateWord first offset index value))) value cursor (by simp [wordRange])).run =
+    (IntRange.forIn'.loop (m := Id) (wordRange high)
+      (fun index _ value => pure (.yield (accumulateWord second offset index value))) value cursor (by simp [wordRange])).run := by
+  induction count generalizing cursor value with
+  | zero =>
+    have absent : ¬ cursor ∈ wordRange high := by
+      simp [wordRange, Membership.mem]
+      omega
+    rw [IntRange.forIn'.loop, IntRange.forIn'.loop, dif_neg absent, dif_neg absent]
+  | succ count ih =>
+    rw [IntRange.forIn'.loop, IntRange.forIn'.loop]
+    by_cases present : cursor ∈ wordRange high
+    · simp only [dif_pos present]
+      have interval : 0 ≤ cursor ∧ cursor ≤ high := by
+        simpa [wordRange, Membership.mem] using present
+      have same : accumulateWord first offset cursor value = accumulateWord second offset cursor value := by
+        simp [accumulateWord, equalBytes cursor present]
+      have nextCount : (cursor + (wordRange high).step + 1).toNat = count := by
+        simp [wordRange]
+        omega
+      rw [same]
+      exact ih _ _ nextCount
+    · rw [dif_neg present, dif_neg present]
+
+theorem elf_read_depends_only_on_field_bytes {length₁ length₂ : Nat}
+    (first : Vector (BitVec 8) length₁) (second : Vector (BitVec 8) length₂)
+    (offset count : Int)
+    (same : ∀ i, 0 ≤ i → i < count → sourceByte first (offset + i) = sourceByte second (offset + i)) :
+    zkvm_rd first offset count = zkvm_rd second offset count := by
+  rw [elf_read_is_byte_fold, elf_read_is_byte_fold]
+  change (IntRange.forIn' (wordRange (count - 1)) 0
+    (fun index _ value => pure (.yield (accumulateWord first offset index value))) : Id Int).run =
+      (IntRange.forIn' (wordRange (count - 1)) 0
+        (fun index _ value => pure (.yield (accumulateWord second offset index value))) : Id Int).run
+  unfold IntRange.forIn'
+  apply word_loop_eq first second offset (count - 1) (count - 1) 0 _ rfl
+  intro index member
+  have range : 0 ≤ index ∧ index ≤ count - 1 := by
+    simpa [wordRange, Membership.mem] using member
+  exact same index range.1 (by omega)
+
+/-- Program-header decoding uses only the field bytes that describe a loadable
+image. The alignment field at the end of each header is outside those fields. -/
+theorem elf_program_header_depends_only_on_field_bytes {length₁ length₂ : Nat}
+    (first : Vector (BitVec 8) length₁) (second : Vector (BitVec 8) length₂)
+    (base : Int)
+    (same : ∀ i, 0 ≤ i → i < 48 → sourceByte first (base + i) = sourceByte second (base + i)) :
+    zkvm_parse_phdr first base = zkvm_parse_phdr second base := by
+  have readSame (start width : Int) (lo : 0 ≤ start) (hi : start + width ≤ 48) :
+      zkvm_rd first (base + start) width = zkvm_rd second (base + start) width := by
+    apply elf_read_depends_only_on_field_bytes
+    intro index positive within
+    simpa only [Int.add_assoc] using same (start + index) (by omega) (by omega)
+  have typeSame : zkvm_rd first base 4 = zkvm_rd second base 4 := by
+    simpa using readSame 0 4 (by decide) (by decide)
+  simp only [zkvm_parse_phdr, typeSame,
+    readSame 4 4 (by decide) (by decide), readSame 8 8 (by decide) (by decide),
+    readSame 16 8 (by decide) (by decide), readSame 24 8 (by decide) (by decide),
+    readSame 32 8 (by decide) (by decide), readSame 40 8 (by decide) (by decide)]
+
+private theorem program_header_loop_eq {length : Nat} (first second : Vector (BitVec 8) length)
+    (base count : Int)
+    (tableBytes : ∀ index, 0 ≤ index → index < count → ∀ byte, 0 ≤ byte → byte < 48 →
+      sourceByte first (base + index * 56 + byte) = sourceByte second (base + index * 56 + byte)) :
+    forIn (wordRange (count - 1)) [] (parse_headers_step first base) =
+      forIn (wordRange (count - 1)) [] (parse_headers_step second base) := by
+  change IntRange.forIn' (wordRange (count - 1)) []
+      (fun index _ => parse_headers_step first base index) =
+    IntRange.forIn' (wordRange (count - 1)) []
+      (fun index _ => parse_headers_step second base index)
+  congr 1
+  funext index member accumulator
+  have range : 0 ≤ index ∧ index ≤ count - 1 := by
+    simpa [wordRange, Membership.mem] using member
+  have header := elf_program_header_depends_only_on_field_bytes first second (base + index * 56)
+    (tableBytes index range.1 (by omega))
+  simp [parse_headers_step, header]
+
+/-- Equal checked header bytes and program-header fields give the same
+validation result, independently of the remaining bytes of a same-size file. -/
+theorem validation_depends_only_on_elf_and_program_header_fields {length₁ length₂ : Nat}
+    (profile : MemoryProfile) (first : Vector (BitVec 8) length₁) (second : Vector (BitVec 8) length₂)
+    (sameLength : length₁ = length₂)
+    (headerBytes : ElfHeaderBytesMatch first second)
+    (tableBytes : ∀ index, 0 ≤ index → index < zkvm_rd first 56 2 → ∀ byte, 0 ≤ byte → byte < 48 →
+      sourceByte first (zkvm_rd first 32 8 + index * 56 + byte) =
+      sourceByte second (zkvm_rd first 32 8 + index * 56 + byte)) :
+    zkvm_validate profile first = zkvm_validate profile second := by
+  subst length₂
+  have field (start width : Int) (member : (start, width) ∈ ElfHeaderFieldWindows) :
+      zkvm_rd first start width = zkvm_rd second start width :=
+    elf_read_depends_only_on_field_bytes first second start width (headerBytes _ member)
+  have parsed := program_header_loop_eq first second (zkvm_rd first 32 8) (zkvm_rd first 56 2) tableBytes
+  simp only [wordRange] at parsed
+  unfold parse_headers_step at parsed
+  simp only [zkvm_validate, Vector.length, pure_bind,
+    ← field 0 4 (by decide), ← field 4 1 (by decide), ← field 5 1 (by decide),
+    ← field 16 2 (by decide), ← field 18 2 (by decide), ← field 24 8 (by decide),
+    ← field 32 8 (by decide), ← field 54 2 (by decide), ← field 56 2 (by decide), parsed]
+
 end ZkvmRef

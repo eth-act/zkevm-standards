@@ -71,4 +71,20 @@ def segmentFileWrites {length : Nat} (file : Vector (BitVec 8) length)
     withBss.2
   else previous
 
+def ElfHeaderFieldWindows : List (Int × Int) :=
+  [(0, 4), (4, 1), (5, 1), (16, 2), (18, 2), (24, 8), (32, 8), (54, 2), (56, 2)]
+
+/-- ELF64 header fields that affect this loader's validation. Section
+metadata, flags, and padding are outside these ranges. -/
+def ElfHeaderBytesMatch {length₁ length₂ : Nat}
+    (first : Vector (BitVec 8) length₁) (second : Vector (BitVec 8) length₂) : Prop :=
+  ∀ window ∈ ElfHeaderFieldWindows, ∀ i, 0 ≤ i → i < window.2 →
+    sourceByte first (window.1 + i) = sourceByte second (window.1 + i)
+
+/-- Loaded file bytes agree at every offset the program segments contribute. -/
+def SegmentFileBytesMatch {length₁ length₂ : Nat}
+    (first : Vector (BitVec 8) length₁) (second : Vector (BitVec 8) length₂) (headers : List zkvm_phdr) : Prop :=
+  ∀ header ∈ headers, header.ptype = 1 → ∀ index, 0 ≤ index → index < header.filesz →
+    sourceByte first (header.offset + index) = sourceByte second (header.offset + index)
+
 end ZkvmRef

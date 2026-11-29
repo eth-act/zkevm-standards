@@ -84,3 +84,13 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.parsed_file_fields_are_unsigned
 #audit_proof ZkvmRef.validated_sizes_fit_segment_memory
 #audit_proof ZkvmRef.accepted_elf_boots
+#audit_proof ZkvmRef.elf_read_is_byte_fold
+#audit_proof ZkvmRef.elf_read_depends_only_on_field_bytes
+#audit_proof ZkvmRef.elf_program_header_depends_only_on_field_bytes
+#audit_proof ZkvmRef.validation_depends_only_on_elf_and_program_header_fields
+#audit_proof ZkvmRef.segment_loading_depends_only_on_loaded_file_bytes
+#audit_proof ZkvmRef.library_slot_depends_only_on_loaded_file_bytes
+#audit_proof ZkvmRef.library_bindings_depend_only_on_loaded_file_bytes
+#audit_proof ZkvmRef.installation_depends_only_on_loaded_file_bytes
+#audit_proof ZkvmRef.equal_validated_programs_boot_identically
+#audit_proof ZkvmRef.elf_section_metadata_does_not_change_boot

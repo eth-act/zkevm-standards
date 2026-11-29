@@ -1,4 +1,4 @@
-import ZkvmRef.Proofs.ElfParsing
+import ZkvmRef.Proofs.Installation
 import Lean
 
 open Sail LeanRV64DExecutable.Functions
@@ -108,5 +108,55 @@ theorem accepted_elf_boots (profile : MemoryProfile) (elf input : ByteArray) (gp
     subst returned
     exact validated_image_boots profile elf input gprs image accepted
       (validated_sizes_fit_segment_memory profile (byteVector elf) image validated) fits
+
+private theorem validate_accepted {profile : MemoryProfile} {file : ByteArray} {image : Image}
+    (accepted : validate profile file = .ok image) :
+    zkvm_validate profile (byteVector file) = .Ok image := by
+  cases result : zkvm_validate profile (byteVector file) with
+  | Err error => simp [validate, result] at accepted
+  | Ok read =>
+    have same : read = image := by simpa [validate, result] using accepted
+    subst read
+    rfl
+
+/-- Equal validated images and loaded bytes produce the same boot state,
+including the host bindings and initial private input. -/
+theorem equal_validated_programs_boot_identically (profile : MemoryProfile) (first second input : ByteArray)
+    (gprs : Gprs) (image : Image)
+    (firstAccepted : validate profile first = .ok image)
+    (secondAccepted : validate profile second = .ok image)
+    (loadedBytes : SegmentFileBytesMatch (byteVector first) (byteVector second) image.elf.phdrs) :
+    boot profile first input gprs = boot profile second input gprs := by
+  have sizes := validated_sizes_fit_segment_memory profile (byteVector first) image (validate_accepted firstAccepted)
+  have identical := installation_depends_only_on_loaded_file_bytes profile image
+    (byteVector first) (byteVector second) sizes loadedBytes
+  have loads : load profile first = load profile second := by
+    funext initialState
+    unfold load
+    rw [firstAccepted, secondAccepted]
+    change install profile image first initialState = install profile image second initialState
+    simp [install, identical]
+  simp only [boot, loads]
+
+/-- Changes outside checked header fields and loaded program bytes leave a
+same-size accepted ELF's boot state unchanged. -/
+theorem elf_section_metadata_does_not_change_boot (profile : MemoryProfile) (first second input : ByteArray)
+    (gprs : Gprs) (image : Image) (firstAccepted : validate profile first = .ok image)
+    (sameLength : first.size = second.size)
+    (headerBytes : ElfHeaderBytesMatch (byteVector first) (byteVector second))
+    (tableBytes : ∀ index, 0 ≤ index → index < zkvm_rd (byteVector first) 56 2 →
+        ∀ byte, 0 ≤ byte → byte < 48 →
+        sourceByte (byteVector first) (zkvm_rd (byteVector first) 32 8 + index * 56 + byte) =
+        sourceByte (byteVector second) (zkvm_rd (byteVector first) 32 8 + index * 56 + byte))
+    (loadedBytes : SegmentFileBytesMatch (byteVector first) (byteVector second) image.elf.phdrs) :
+    boot profile first input gprs = boot profile second input gprs := by
+  have identical := validation_depends_only_on_elf_and_program_header_fields profile
+    (byteVector first) (byteVector second) sameLength headerBytes tableBytes
+  have secondAccepted : validate profile second = .ok image := by
+    unfold validate at firstAccepted ⊢
+    rw [← identical]
+    exact firstAccepted
+  exact equal_validated_programs_boot_identically profile first second input gprs image
+    firstAccepted secondAccepted loadedBytes
 
 end ZkvmRef
