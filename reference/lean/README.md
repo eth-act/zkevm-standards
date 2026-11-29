@@ -38,7 +38,11 @@ decodes input files, runs the step, and holds the statements and the executable.
 |                              | 2; `--validate PROFILE ELF` and `--check-exec-decodes        |
 |                              | PROFILE ELF` (see below)                                     |
 
-Statements are definitions of type `Prop`; nothing is proved and there are no axioms.
+`ZkvmRef.Proofs` builds the current terminal-stability, terminal-uniqueness,
+loader-acceptance bridge, and reachable-state progress implications. Run
+`lake env lean AuditProofs.lean` to check their axiom dependencies against
+the documented Lean kernel allowlist. The guest progress implication requires
+an invariant and a proof of progress for its running states.
 
 `zkvm-run [--canary] PROFILE ELF INPUT [FUEL]` (default fuel 50000000 steps) validates and boots the
 ELF, runs it and prints
