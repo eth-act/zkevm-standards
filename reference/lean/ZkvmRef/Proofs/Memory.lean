@@ -221,4 +221,75 @@ theorem host_rejects_wrapping_range (state : MState) (a : BitVec 64) (n : Int)
   · simp [zkvm_writable, rejected, LeanRV64DExecutable.Functions.not]
     rfl
 
+theorem insert_interval_membership (added item : zkvm_interval) (regions : List zkvm_interval) :
+    item ∈ zkvm_insert_interval added regions ↔ item = added ∨ item ∈ regions := by
+  induction regions with
+  | nil => simp [zkvm_insert_interval]
+  | cons head rest ih =>
+    simp only [zkvm_insert_interval]
+    split
+    · simp
+    · simp only [List.mem_cons, ih]
+      grind
+
+theorem insert_interval_preserves_order (added : zkvm_interval) (regions : List zkvm_interval)
+    (ordered : regions.Pairwise (fun a b => a.lo ≤ b.lo)) :
+    (zkvm_insert_interval added regions).Pairwise (fun a b => a.lo ≤ b.lo) := by
+  induction regions with
+  | nil => simp [zkvm_insert_interval]
+  | cons head rest ih =>
+    obtain ⟨beforeRest, restOrdered⟩ := List.pairwise_cons.mp ordered
+    simp only [zkvm_insert_interval]
+    split
+    · rename_i first
+      have atHead : added.lo ≤ head.lo := by simpa using first
+      apply List.pairwise_cons.mpr
+      refine ⟨?_, ordered⟩
+      intro r membership
+      rcases List.mem_cons.mp membership with eq | inRest
+      · simpa [eq] using atHead
+      · exact Int.le_trans atHead (beforeRest r inRest)
+    · rename_i afterHead
+      have atHead : head.lo ≤ added.lo := by
+        have later : ¬ added.lo ≤ head.lo := by simpa using afterHead
+        omega
+      apply List.pairwise_cons.mpr
+      refine ⟨?_, ih restOrdered⟩
+      intro r membership
+      rcases (insert_interval_membership added r rest).mp membership with eq | inRest
+      · simpa [eq] using atHead
+      · exact beforeRest r inRest
+
+/-- Painting updates exactly the selected bytes and their permission and origin,
+with the existing per-byte labels preserved everywhere else. -/
+theorem paint_attributes_iff (regions : List zkvm_interval) (lo hi addr : Int)
+    (paintedPerm : zkvm_perm) (paintedOwner : zkvm_owner) (perm : zkvm_perm) (owner : zkvm_owner)
+    (ordered : regions.Pairwise (fun a b => a.lo ≤ b.lo)) :
+    IntervalAttributesAt (zkvm_paint regions lo hi paintedPerm paintedOwner) addr perm owner ↔
+      (lo ≤ addr ∧ addr < hi ∧ paintedPerm = perm ∧ paintedOwner = owner) ∨
+      ((addr < lo ∨ hi ≤ addr) ∧ IntervalAttributesAt regions addr perm owner) := by
+  by_cases same : lo = hi
+  · subst hi
+    have outside : addr < lo ∨ lo ≤ addr := by omega
+    have empty : ¬ (lo ≤ addr ∧ addr < lo ∧ paintedPerm = perm ∧ paintedOwner = owner) := by omega
+    simp [zkvm_paint, outside, empty]
+  · have unequal : (lo == hi) = false := beq_eq_false_iff_ne.mpr same
+    simp only [zkvm_paint, unequal, Bool.false_eq_true, if_false]
+    let added : zkvm_interval := ⟨lo, hi, paintedPerm, paintedOwner⟩
+    change IntervalAttributesAt (zkvm_insert_interval added (zkvm_unpaint regions lo hi)) addr perm owner ↔ _
+    have inserted :
+        IntervalAttributesAt (zkvm_insert_interval added (zkvm_unpaint regions lo hi)) addr perm owner ↔
+        (lo ≤ addr ∧ addr < hi ∧ paintedPerm = perm ∧ paintedOwner = owner) ∨
+        IntervalAttributesAt (zkvm_unpaint regions lo hi) addr perm owner := by
+      simp only [IntervalAttributesAt, insert_interval_membership]
+      constructor
+      · rintro ⟨r, eq | member, point⟩
+        · subst r
+          exact Or.inl point
+        · exact Or.inr ⟨r, member, point⟩
+      · rintro (point | ⟨r, member, point⟩)
+        · exact ⟨added, Or.inl rfl, point⟩
+        · exact ⟨r, Or.inr member, point⟩
+    rw [inserted, unpaint_attributes_iff _ _ _ _ _ _ ordered]
+
 end ZkvmRef
