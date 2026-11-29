@@ -28,6 +28,11 @@ Path(sys.argv[2]).write_text("static const char model_config[] = " +
 PY
 LIB="$("$SAIL" --dir)/lib"
 CC="${CC:-cc}"
+KERNEL="$REF/lean-accelerators"
+toolchain="$(cat "$KERNEL/lean-toolchain")"
+elan toolchain list | grep -q "^${toolchain}" || elan toolchain install "$toolchain"
+(cd "$KERNEL" && lake build ZkvmAccelerators:static)
+LEAN_INCLUDE="$(cd "$KERNEL" && lean --print-prefix)/include"
 # Keep the upstream RTS storage and GMP handling. The zkVM platform wrapper
 # interposes on accesses to report an initialized-byte violation explicitly.
 "$CC" -std=gnu11 -O2 -I"$LIB" \
@@ -37,6 +42,11 @@ CC="${CC:-cc}"
     -Demulator_write_mem=sail_rts_write_mem \
     -Demulator_write_mem_exclusive=sail_rts_write_mem_exclusive \
     -c "$LIB/rts.c" -o "$OUT/rts.o"
-"$CC" -std=gnu11 -O2 -I"$LIB" -I"$OUT" \
-    "$REF/c/main.c" "$LIB/sail.c" "$LIB/sail_failure.c" "$LIB/sail_config.c" \
-    "$LIB/elf.c" "$LIB/cJSON.c" "$OUT/rts.o" -lgmp -lm -o "$OUT/zkvm-run"
+objects=("$OUT/rts.o")
+for source in "$REF/c/main.c" "$LIB/"{sail,sail_failure,sail_config,elf,cJSON}.c; do
+    object="$OUT/$(basename "${source%.c}").o"
+    "$CC" -std=gnu11 -O2 -I"$LIB" -I"$OUT" -I"$LEAN_INCLUDE" -c "$source" -o "$object"
+    objects+=("$object")
+done
+(cd "$KERNEL" && lake env leanc "${objects[@]}" \
+    .lake/build/lib/libzkvm_x2daccelerators_ZkvmAccelerators.a -lgmp -lm -o "$OUT/zkvm-run")

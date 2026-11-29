@@ -28,7 +28,6 @@ def outcomeString : Outcome → String
   | .fault => "fault"
   | .leanOutOfFuel => "lean_out_of_fuel"
   | .stuck m => s!"stuck:{m}"
-  | .unspecified n => s!"unspecified:{n}"
 
 def hexByte (b : UInt8) : String :=
   let d := Nat.toDigits 16 b.toNat
@@ -83,12 +82,19 @@ def main (args : List String) : IO UInt32 := do
   | ["--validate", p, e] => return ← validateCmd false p e
   | ["--check-exec-decodes", p, e] => return ← validateCmd true p e
   | _ => pure ()
-  let (gprs, args) := if args.head? == some "--canary" then (Gprs.canary, args.tail)
-    else (Gprs.zero, args)
+  let sample := args.head? == some "--sample-prefix"
+  let args := if sample then args.tail else args
+  let canary := args.head? == some "--canary"
+  let gprs := if canary then Gprs.canary else Gprs.zero
+  let args := if canary then args.tail else args
   let (profilePath, elfPath, inputPath, fuelArg) ← match args with
-    | [p, e, i] => pure (p, e, i, "50000000")
     | [p, e, i, f] => pure (p, e, i, f)
-    | _ => IO.eprintln "usage: zkvm-run [--canary] PROFILE ELF INPUT [FUEL]"; return 1
+    | [p, e, i] =>
+      if sample then
+        IO.eprintln "--sample-prefix requires an explicit FUEL"
+        return 1
+      pure (p, e, i, "50000000")
+    | _ => IO.eprintln "usage: zkvm-run [--sample-prefix] [--canary] PROFILE ELF INPUT [FUEL]"; return 1
   let some fuel := fuelArg.toNat?
     | IO.eprintln s!"bad FUEL '{fuelArg}'"; return 1
   try
@@ -111,6 +117,8 @@ def main (args : List String) : IO UInt32 := do
       return (1 : UInt32)
     | .ok s =>
       let (o, final) := ZkvmRef.runFinal fuel s
+      if sample then
+        IO.println s!"sample=bounded fuel={fuel} gprs={if canary then "canary" else "zero"}"
       IO.println s!"outcome={outcomeString o.outcome} output={String.join (o.output.map hexByte)} misaligned={misalignedCount final}"
       return (0 : UInt32)
   catch e =>

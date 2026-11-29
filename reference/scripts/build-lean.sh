@@ -26,10 +26,17 @@ mkdir -p "$REF/build/lean"
     --lean --memo-z3 --lean-output-dir "$REF/build/lean" --lean-force-output \
     --lean-non-beq-type instruction --lean-non-beq-type ExecutionResult --lean-non-beq-type Step \
     --lean-import-file ../handwritten_support/RiscvExtrasExecutable.lean \
+    --lean-import-file "$REF/lean-accelerators/SailAcceleratorSupport.lean" \
     -o Lean_RV64D_executable riscv.sail_project "$REF/sail/zkvm.sail_project" \
     I_insts M_insts postlude zkvm_extension_fallback zkvm_machine
 )
 GEN="$REF/build/lean/Lean_RV64D_executable"
+cat >> "$GEN/lakefile.toml" <<'EOF'
+
+[[require]]
+name = "zkvm-accelerators"
+path = "../../../lean-accelerators"
+EOF
 # Sail 0.20.2's Lean backend does not wrap the generated definitions in a `<Module>.Defs`
 # namespace, which sail-riscv's handwritten support file opens; drop that `open`.
 sed -i '/^open LeanRV64DExecutable\.Defs$/d' "$GEN/LeanRV64DExecutable/RiscvExtrasExecutable.lean"
@@ -44,4 +51,4 @@ cp "$GEN/lean-toolchain" "$REF/lean/lean-toolchain"
 toolchain="$(cat "$REF/lean/lean-toolchain")"
 elan toolchain list | grep -q "^${toolchain}" || elan toolchain install "$toolchain"
 (cd "$GEN" && lake update && lake build)
-(cd "$REF/lean" && lake build)
+(cd "$REF/lean" && lake update && lake build)

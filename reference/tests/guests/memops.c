@@ -17,6 +17,42 @@ static const uint8_t expected[34] = {
     0xab, 0xab, 0xab, 0xab, 0x00, 0x00, 0x00, 0x00, 0xff, 0x00,
 };
 
+// Exercise each residue modulo the largest RV64IM scalar access width.
+static int bounded_checks(void) {
+  _Alignas(8) uint8_t src[24], dst[24];
+  for (size_t i = 0; i < sizeof src; ++i)
+    src[i] = (uint8_t)(0x80 + i);
+  for (size_t from = 0; from < 8; ++from) {
+    for (size_t to = 0; to < 8; ++to) {
+      memset(dst, 0x12d, sizeof dst);
+      if (memcpy(dst + to, src + from, 9) != dst + to)
+        return 70;
+      for (size_t i = 0; i < sizeof dst; ++i) {
+        uint8_t byte = i >= to && i < to + 9 ? src[from + i - to] : 0x2d;
+        if (dst[i] != byte)
+          return 71;
+      }
+    }
+    memcpy(dst, src, sizeof src);
+    if (memmove(dst + from, dst + from + 1, 9) != dst + from)
+      return 72;
+    for (size_t i = 0; i < sizeof dst; ++i) {
+      uint8_t byte = src[i + (i >= from && i < from + 9)];
+      if (dst[i] != byte)
+        return 73;
+    }
+  }
+  uint8_t high = 0x80, low = 0x7f;
+  if (memcmp(&high, &low, 1) <= 0 || memcmp(&low, &high, 1) >= 0)
+    return 74;
+  if (memcpy(dst + sizeof dst, src + sizeof src, 0) != dst + sizeof dst ||
+      memmove(dst + sizeof dst, dst + sizeof dst, 0) != dst + sizeof dst ||
+      memset(dst + sizeof dst, 0x80, 0) != dst + sizeof dst ||
+      memcmp(dst + sizeof dst, src + sizeof src, 0) != 0)
+    return 75;
+  return 0;
+}
+
 /* Returns 0 if every byte matches, else 1 + the index of the first mismatching byte. */
 int main(void) {
   memcpy(b, a, 8);
@@ -34,5 +70,5 @@ int main(void) {
       return (int)i + 1;
     }
   }
-  return 0;
+  return bounded_checks();
 }

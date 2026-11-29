@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <lean/lean.h>
+
 #include "cJSON.h"
 #include "rts.h"
 #include "zkvm_model.h"
@@ -14,6 +16,7 @@ unit load_reservation(uint64_t addr, int64_t width);
 bool match_reservation(uint64_t addr);
 bool valid_reservation(unit arg);
 bool sys_enable_experimental_extensions(unit arg);
+static void zkvm_c_accel_kernel(zz5listz8z5bvz9 *out, uint64_t slot, zz5listz8z5bvz9 input);
 
 #include "zkvm_model.c"
 #include "config-embedded.h"
@@ -27,6 +30,8 @@ static void die(const char *message)
     fprintf(stderr, "error: %s\n", message);
     exit(1);
 }
+
+#include "accelerators.inc"
 
 static void *allocate(size_t count, size_t size)
 {
@@ -157,10 +162,6 @@ static void report_outcome(void)
             snprintf(message, sizeof(message), "failure:%" PRIu32, (uint32_t)halt.variants.zZKVM_Failure);
             observation(message);
             break;
-        case Kind_zZKVM_Unspecified:
-            snprintf(message, sizeof(message), "unspecified:%s", halt.variants.zZKVM_Unspecified);
-            observation(message);
-            break;
     }
 }
 
@@ -177,12 +178,18 @@ int main(int argc, char **argv)
 {
     bool validate = argc > 1 && strcmp(argv[1], "--validate") == 0;
     bool decodes = argc > 1 && strcmp(argv[1], "--check-exec-decodes") == 0;
-    bool canary = argc > 1 && strcmp(argv[1], "--canary") == 0;
-    int offset = (validate || decodes || canary) ? 2 : 1;
+    bool sample = argc > 1 && strcmp(argv[1], "--sample-prefix") == 0;
+    int offset = (validate || decodes || sample) ? 2 : 1;
+    bool canary = !validate && !decodes && argc > offset && strcmp(argv[offset], "--canary") == 0;
+    if (canary)
+        ++offset;
     int count = argc - offset;
     if ((validate || decodes) ? count != 2 : (count != 3 && count != 4))
-        die("usage: zkvm-run [--canary] PROFILE ELF INPUT [FUEL] or zkvm-run --validate|--check-exec-decodes PROFILE ELF");
+        die("usage: zkvm-run [--sample-prefix] [--canary] PROFILE ELF INPUT [FUEL] or zkvm-run --validate|--check-exec-decodes PROFILE ELF");
+    if (sample && count != 4)
+        die("--sample-prefix requires an explicit FUEL");
 
+    initialize_accelerators();
     sail_config_set_string(model_config);
     model_init();
     for (int reg = 1; reg <= 31; ++reg)
@@ -228,6 +235,8 @@ int main(int argc, char **argv)
         return 2;
     }
     uint64_t fuel = count == 4 ? integer(argv[offset + 3], 10) : 50000000;
+    if (sample)
+        printf("sample=bounded fuel=%" PRIu64 " gprs=%s\n", fuel, canary ? "canary" : "zero");
     while (fuel != 0 && !have_exception && zzzkvm_halt.kind == Kind_zNonezIUzzkvm_outcomezK) {
         --fuel;
         zzzkvm_step(UNIT);

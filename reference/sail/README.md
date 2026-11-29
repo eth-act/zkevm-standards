@@ -17,8 +17,7 @@ initialisation. Lean (`../lean`) decodes input files, runs the step, and holds t
 | `zkvm_core`               | `zkvm_state.sail`              | memory profile (`zkvm_memory_profile`, register              |
 |                           |                                | `zkvm_profile`, `zkvm_page_size`, `zkvm_null_page`,          |
 |                           |                                | `zkvm_stack_guard`); `zkvm_outcome` (`ZKVM_Success`,         |
-|                           |                                | `ZKVM_Failure(code)`, `ZKVM_Fault`,                          |
-|                           |                                | `ZKVM_Unspecified(symbol)`); registers `zkvm_halt`,          |
+|                           |                                | `ZKVM_Failure(code)`, `ZKVM_Fault`); registers `zkvm_halt`,  |
 |                           |                                | `zkvm_output_rev` (public output, newest byte first),        |
 |                           |                                | `zkvm_input_size`, `zkvm_misaligned_accesses`; termination   |
 |                           |                                | `zkvm_halt_with` (asserts the run has not halted),           |
@@ -34,12 +33,12 @@ initialisation. Lean (`../lean`) decodes input files, runs the step, and holds t
 |                           |                                | C prototype); everything else about the library (bindings,   |
 |                           |                                | required and optional exports, the test stub library) is     |
 |                           |                                | derived from it. Loader-installed registers                  |
-|                           |                                | `zkvm_host_table`, `zkvm_main`, `zkvm_gp`, `zkvm_started`;   |
+|                           |                                | `zkvm_host_table` with fixed marker bindings;               |
 |                           |                                | `zkvm_host_at(pc)`; checked byte access `zkvm_load_byte`,    |
 |                           |                                | `zkvm_store_byte`; the semantics of `_start`, `read_input`,  |
 |                           |                                | `write_output`, `memcpy`, `memmove`, `memset`, `memcmp`      |
-|                           |                                | (`zkvm_host_call`, by kind); an accelerator call halts with  |
-|                           |                                | `ZKVM_Unspecified(symbol)`                                   |
+|                           |                                | (`zkvm_host_call`, by kind); checked accelerator arguments   |
+|                           |                                | and stores around the shared Lean kernel                    |
 | `zkvm_machine`            | `zkvm_loader.sail`             | the loader: ELF parsing from a byte vector (`zkvm_rd`,       |
 |                           |                                | program headers, the symbol table), `zkvm_validate` (the     |
 |                           |                                | checks of the ELF standard and the memory-profile checks,    |

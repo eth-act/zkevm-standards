@@ -9,7 +9,6 @@ format (https://github.com/eth-act/zkevm-test-monitor/tree/main/tests/eth-act-st
   <name>.outcome   `fail` (a fault: abnormal termination without an error code) or `fail <code>`
                    (main returned <code>); default: successful termination
 and, for the reference only:
-  <name>.outcome   `unspecified <symbol>` (the guest called an accelerator)
   <name>.misaligned  the misaligned-access count
   <name>.profiles  the memory profiles to run under, `x` and/or `rx` (default: `x`)
   <name>.<profile>.<kind>  overrides <name>.<kind> under that profile
@@ -129,8 +128,6 @@ def expected_outcome(text):
         return "fault"
     if len(words) == 2 and words[0] == "fail":
         return f"failure:{int(words[1])}"
-    if len(words) == 2 and words[0] == "unspecified":
-        return f"unspecified:{words[1]}"
     raise ValueError(f"bad .outcome contents {text!r}")
 
 
@@ -339,6 +336,15 @@ def main():
         phdr_field(3, 16, "<Q", lambda _: 0x800),
         phdr_field(3, 40, "<Q", lambda n: max(n, 4096))))),
         (2, "REJECT segment 0x800 outside loadable memory"), null_profile)
+    stack_profile = BUILD / "unaligned-stack.json"
+    profile = json.loads(profile_path("reference-x").read_text())
+    profile["stack"]["base"] = "0x88001010"
+    profile["memory"][0]["size"] = "0x9000000"
+    stack_profile.write_text(json.dumps(profile))
+    validation("unaligned-stack-profile", patched(lambda *_: None), (0, "OK"), stack_profile)
+    validation("unaligned-stack-guard-is-carved",
+               patched(phdr_field(3, 16, "<Q", lambda _: 0x88001008)),
+               (2, "REJECT segment 0x88001008 outside loadable memory"), stack_profile)
     rejection("unaligned-executable-segment", patched(phdr_field(0, 16, "<Q", lambda v: v + 1)),
               "segment 0x80000001: p_vaddr not 4-byte aligned")
     clear_sections = both(put("<Q", 40, 0), put("<H", 58, 0), put("<H", 60, 0), put("<H", 62, 0))
@@ -356,10 +362,43 @@ def main():
             accepted(f"{profile}/{label}", patched(edit, profile), "success", b"len=10;mvkz olleh", profile)
         accepted(f"{profile}/stripped-runtime", patched(clear_sections, profile, "constructors"),
                  "failure:37", b"PABMba", profile, private_input=b"")
+    # The eight initialized data bytes span a read-only and a read-write
+    # PT_LOAD. The address is 4 mod 8, so one misaligned load crosses the seam.
+    fixtures = REF / "tests" / "stublib"
+    for name, option, expected in [
+        ("read-crosses-permission-seam", [], "success"),
+        ("write-to-executable-bytes", ["-DTRY_WRITE_CODE"], "fault"),
+        ("execute-in-readable-data", ["-DTRY_EXEC_DATA"], "fault"),
+    ]:
+        seam = BUILD / "reference-rx" / f"{name}.elf"
+        subprocess.run([CC, *CFLAGS, *option, "-T", str(fixtures / "seam.ld"), str(fixtures / "seam.S"),
+                        str(BUILD / "reference-rx" / "host-slots.o"), "-o", str(seam)], check=True)
+        accepted(name, seam.read_bytes(), expected, b"", "reference-rx")
+    # LTO must leave a native call to the strong, always-linked slot.
+    objects = BUILD / "reference-x"
+    lto = objects / "lto.elf"
+    subprocess.run([CC, *CFLAGS, "-flto", "-Wl,--no-relax", "-T", str(objects / "link.ld"),
+                    str(fixtures / "lto.c"), str(objects / "libzkvm_reference.a"), "-o", str(lto)],
+                   check=True)
+    listing = subprocess.check_output(["riscv64-unknown-elf-objdump", "-d", lto], text=True)
+    symbols = subprocess.check_output(["riscv64-unknown-elf-nm", lto], text=True)
+    report("GNU LTO retains a call to the strong memcpy slot",
+           re.search(r"\bjalr\b.*<memcpy>", listing) is not None and
+           re.search(r"(?m)^[0-9a-f]+ T memcpy$", symbols) is not None)
+    accepted("lto-strong-memcpy", lto.read_bytes(), "success", b"", "reference-x")
     exec_decodes("reference-x", BUILD / "reference-x" / "echo.elf")
     outcome, _, _ = run_lean("reference-x", BUILD / "reference-x" / "echo.elf",
                               BUILD / "runs" / "reference-x" / "echo", fuel=0)
     report("zero fuel reports a budget limit", outcome == "lean_out_of_fuel", outcome)
+    sample = ["--sample-prefix", "--canary", str(profile_path("reference-x")),
+              str(BUILD / "reference-x" / "echo.elf"),
+              str(BUILD / "runs" / "reference-x" / "echo" / "input.bin"), "0"]
+    observed = subprocess.run([str(ZKVM_RUN), *sample], capture_output=True, text=True)
+    compare_cli(sample, observed, "bounded sample")
+    report("bounded sample labels its budget and initial registers",
+           observed.returncode == 0 and observed.stdout.splitlines() == [
+               "sample=bounded fuel=0 gprs=canary", "outcome=lean_out_of_fuel output= misaligned=0"],
+           observed.stdout + observed.stderr)
 
     passed = sum(results)
     failed = len(results) - passed

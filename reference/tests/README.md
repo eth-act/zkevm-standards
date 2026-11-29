@@ -39,7 +39,7 @@ Summary of the current guests:
 | ----------------------------------- | ------- | ------------------------------------------------------------ |
 | `exit3`                             | x       | failure:3                                                    |
 | `bss`                               | x       | success (bss is zeroed)                                      |
-| `accel`                             | x       | unspecified:zkvm_keccak256                                   |
+| `accel`                             | x       | Keccak output, modular exponentiation sizes, invalid BLAKE2f flags, empty BN254 pairing and destination sentinels |
 | `memops`                            | x       | success: checks the results of                               |
 |                                     |         | `memcpy`/`memmove`/`memset`/`memcmp` itself (`failure:<i+1>` |
 |                                     |         | at the first wrong byte `i`)                                 |

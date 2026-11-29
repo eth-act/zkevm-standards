@@ -46,7 +46,11 @@ an invariant and a proof of progress for its running states.
 
 `zkvm-run [--canary] PROFILE ELF INPUT [FUEL]` (default fuel 50000000 steps) validates and boots the
 ELF, runs it and prints
-`outcome=<success|failure:N|fault|unspecified:NAME|lean_out_of_fuel|stuck:MSG> output=<hex> misaligned=<N>`
+`outcome=<success|failure:N|fault|lean_out_of_fuel|stuck:MSG> output=<hex> misaligned=<N>`
+
+`zkvm-run --sample-prefix [--canary] PROFILE ELF INPUT FUEL` adds a line with
+the explicit step budget and initial register sample. Its observations apply
+to that input and finite prefix.
 (exit 0), or `REJECT <message>` (exit 2) when the loader rejects the ELF or the input does not fit
 the input region; other errors exit 1. Integer registers `x1`…`x31` start at 0, or at a distinct
 nonzero pattern with `--canary`.
