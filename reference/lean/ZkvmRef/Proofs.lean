@@ -2,3 +2,4 @@ import ZkvmRef.Proofs.Run
 import ZkvmRef.Proofs.Compliance
 import ZkvmRef.Proofs.Memory
 import ZkvmRef.Proofs.Loader
+import ZkvmRef.Proofs.Accelerators

@@ -44,3 +44,6 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.pma_region_permissions
 #audit_proof ZkvmRef.host_range_no_wrap
 #audit_proof ZkvmRef.host_rejects_wrapping_range
+#audit_proof ZkvmRef.accumulator_bytes_in_order
+#audit_proof ZkvmRef.accelerator_output_length_exact
+#audit_proof ZkvmRef.empty_accelerator_output_leaves_state
