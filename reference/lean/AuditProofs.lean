@@ -61,3 +61,7 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.insert_interval_membership
 #audit_proof ZkvmRef.insert_interval_preserves_order
 #audit_proof ZkvmRef.paint_attributes_iff
+#audit_proof ZkvmRef.unpaint_keeps_subintervals
+#audit_proof ZkvmRef.unpaint_preserves_ordered_disjoint
+#audit_proof ZkvmRef.loader_byte_write_exact
+#audit_proof ZkvmRef.loader_disjoint_byte_writes_commute

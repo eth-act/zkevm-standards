@@ -1,6 +1,6 @@
 import ZkvmRef.LoaderSpec
 
-open LeanRV64DExecutable.Functions
+open Sail LeanRV64DExecutable.Functions
 
 namespace ZkvmRef
 
@@ -67,5 +67,34 @@ theorem checked_segment_ends_in_file (p : MemoryProfile) (length : Int)
         split at checked <;> try contradiction
         split at checked <;> try contradiction
         all_goals split at checked <;> first | contradiction | exact ih checked
+
+/-- The generated single-byte physical write used by the loader is total and
+changes precisely that byte in the pinned Sail state. -/
+theorem loader_byte_write_exact (state : MState) (address : BitVec 64) (data : BitVec 8) :
+    (write_ram .Write_plain (.Physaddr address) 1 data default_meta).run state =
+      .ok true {state with mem := state.mem.insert address.toNat data} := by
+  show (write_ram .Write_plain (.Physaddr address) 1 data default_meta).run state =
+      .ok true {state with mem := state.mem.insert address.toNat data}
+  simp [write_ram, ConcurrencyInterfaceV1.sail_mem_write, PreSail.ConcurrencyInterfaceV1.sail_mem_write,
+    PreSail.writeBytes, PreSail.writeByte]
+  rfl
+
+theorem loader_disjoint_byte_writes_commute (state : MState) (a b : BitVec 64)
+    (x y : BitVec 8) (different : a ≠ b) :
+    (do
+      let _ ← write_ram .Write_plain (.Physaddr a) 1 x default_meta
+      write_ram .Write_plain (.Physaddr b) 1 y default_meta : SailM Bool).run state =
+    (do
+      let _ ← write_ram .Write_plain (.Physaddr b) 1 y default_meta
+      write_ram .Write_plain (.Physaddr a) 1 x default_meta : SailM Bool).run state := by
+  simp only [EStateM.run_bind, loader_byte_write_exact]
+  have keys : a.toNat ≠ b.toNat := fun same => different (BitVec.toNat_inj.mp same)
+  have sameMemory : (state.mem.insert a.toNat x).insert b.toNat y =
+      (state.mem.insert b.toNat y).insert a.toNat x := by
+    apply Std.ExtHashMap.ext_getElem?
+    intro byte
+    simp only [Std.ExtHashMap.getElem?_insert, beq_iff_eq]
+    by_cases atA : a.toNat = byte <;> by_cases atB : b.toNat = byte <;> simp_all
+  rw [sameMemory]
 
 end ZkvmRef

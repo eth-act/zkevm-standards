@@ -292,4 +292,92 @@ theorem paint_attributes_iff (regions : List zkvm_interval) (lo hi addr : Int)
         · exact ⟨r, Or.inr member, point⟩
     rw [inserted, unpaint_attributes_iff _ _ _ _ _ _ ordered]
 
+theorem unpaint_keeps_subintervals (regions : List zkvm_interval) (lo hi : Int) :
+    ∀ r ∈ zkvm_unpaint regions lo hi, ∃ original ∈ regions,
+      original.lo ≤ r.lo ∧ r.hi ≤ original.hi ∧
+      r.perm = original.perm ∧ r.owner = original.owner := by
+  induction regions with
+  | nil => simp [zkvm_unpaint]
+  | cons head rest ih =>
+    have tail : ∀ r ∈ zkvm_unpaint rest lo hi, ∃ original ∈ head :: rest,
+        original.lo ≤ r.lo ∧ r.hi ≤ original.hi ∧
+        r.perm = original.perm ∧ r.owner = original.owner := by
+      intro r present
+      obtain ⟨original, member, attrs⟩ := ih r present
+      exact ⟨original, List.mem_cons_of_mem head member, attrs⟩
+    simp only [zkvm_unpaint]
+    split
+    · intro item member
+      exact ⟨item, member, by simp⟩
+    · rename_i beginsBefore
+      have headLo : head.lo < hi := by simpa using beginsBefore
+      split
+      · intro r membership
+        rcases List.mem_cons.mp membership with eq | inRest
+        · subst r
+          exact ⟨head, by simp, by simp⟩
+        · exact tail r inRest
+      · rename_i endsAfter
+        have headHi : lo < head.hi := by simpa using endsAfter
+        have left : ∃ original ∈ head :: rest,
+            original.lo ≤ head.lo ∧ lo ≤ original.hi ∧
+            head.perm = original.perm ∧ head.owner = original.owner :=
+          ⟨head, by simp, Int.le_refl _, Int.le_of_lt headHi, rfl, rfl⟩
+        have right : ∃ original ∈ head :: rest,
+            original.lo ≤ hi ∧ head.hi ≤ original.hi ∧
+            head.perm = original.perm ∧ head.owner = original.owner :=
+          ⟨head, by simp, Int.le_of_lt headLo, Int.le_refl _, rfl, rfl⟩
+        split <;> split <;> intro r membership
+        · rcases List.mem_cons.mp membership with eq | next
+          · subst r
+            exact left
+          · rcases List.mem_cons.mp next with eq | inRest
+            · subst r
+              exact right
+            · exact tail r inRest
+        · rcases List.mem_cons.mp membership with eq | inRest
+          · subst r
+            exact left
+          · exact tail r inRest
+        · rcases List.mem_cons.mp membership with eq | inRest
+          · subst r
+            exact right
+          · exact tail r inRest
+        · exact tail r membership
+
+theorem unpaint_preserves_ordered_disjoint (regions : List zkvm_interval) (lo hi : Int)
+    (range : lo ≤ hi) (apart : regions.Pairwise (fun a b => a.hi ≤ b.lo)) :
+    (zkvm_unpaint regions lo hi).Pairwise (fun a b => a.hi ≤ b.lo) := by
+  induction regions with
+  | nil => simp [zkvm_unpaint]
+  | cons head rest ih =>
+    obtain ⟨beforeAll, tailApart⟩ := List.pairwise_cons.mp apart
+    have orderedTail := ih tailApart
+    have boundTail : ∀ r ∈ zkvm_unpaint rest lo hi, head.hi ≤ r.lo := by
+      intro r member
+      obtain ⟨q, original, bounds, _⟩ := unpaint_keeps_subintervals rest lo hi r member
+      exact Int.le_trans (beforeAll q original) bounds
+    simp only [zkvm_unpaint]
+    split
+    · exact apart
+    · split
+      · exact List.pairwise_cons.mpr ⟨boundTail, orderedTail⟩
+      · rename_i endsAfter
+        have headHi : lo < head.hi := by simpa using endsAfter
+        have leftBeforeTail (r) (member : r ∈ zkvm_unpaint rest lo hi) : lo ≤ r.lo :=
+          Int.le_trans (Int.le_of_lt headHi) (boundTail r member)
+        have rightOrdered : ({head with lo := hi} :: zkvm_unpaint rest lo hi).Pairwise
+            (fun a b => a.hi ≤ b.lo) :=
+          List.pairwise_cons.mpr ⟨boundTail, orderedTail⟩
+        split <;> split
+        · refine List.pairwise_cons.mpr ⟨?_, rightOrdered⟩
+          intro r member
+          rcases List.mem_cons.mp member with eq | later
+          · subst r
+            exact range
+          · exact leftBeforeTail r later
+        · exact List.pairwise_cons.mpr ⟨leftBeforeTail, orderedTail⟩
+        · exact rightOrdered
+        · exact orderedTail
+
 end ZkvmRef
