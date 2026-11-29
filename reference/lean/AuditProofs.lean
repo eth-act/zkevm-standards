@@ -76,3 +76,7 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.model_init_seeds_reset_controls
 #audit_proof ZkvmRef.initial_has_reset_controls
 #audit_proof ZkvmRef.reset_pmp_preserves_other_registers_and_memory
+#audit_proof ZkvmRef.write_register_state
+#audit_proof ZkvmRef.read_register_state
+#audit_proof ZkvmRef.installer_returns_from_initialized_controls
+#audit_proof ZkvmRef.validated_image_boots

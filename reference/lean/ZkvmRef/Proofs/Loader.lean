@@ -293,31 +293,17 @@ theorem gpr_write_preserves_reset_controls (state : MState) (word : BitVec 64) :
     | exact True.intro
     | constructor
 
-private theorem write_register (state : MState) (r : Register) (value : RegisterType r) :
-    (Sail.writeReg r value).run state = .ok () {state with regs := state.regs.insert r value} := rfl
-
-private theorem read_reg_run (state : MState) (r : Register) :
-    (Sail.readReg r).run state =
-      match state.regs.get? r with
-      | some value => .ok value state
-      | none => .error .Unreachable state := by
-  unfold Sail.readReg PreSail.readReg
-  rw [EStateM.run_bind]
-  rw [show (get : SailM MState).run state = .ok state state from rfl]
-  dsimp only
-  cases stored : state.regs.get? r <;> rfl
-
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 4000000 in
 theorem model_init_seeds_reset_controls : ∃ state,
     (sail_model_init ()).run (default : MState) = .ok () state ∧
     (resetControls state).1.isSome ∧ (resetControls state).2.1.isSome ∧ (resetControls state).2.2.isSome := by
   unfold sail_model_init
-  simp [EStateM.run_bind, write_register,
+  simp [EStateM.run_bind, write_register_state,
     legalize_senvcfg, legalize_mseccfg, legalize_menvcfg,
     currentlyEnabled.eq_def, hartSupports.eq_def, LeanRV64DExecutable.Functions.not,
     Sail.assert, PreSail.assert, to_bits_checked, get_slice_int, initialize_registers, Sail.BitVec.toNatInt]
-  repeat' (rw [read_reg_run]; simp [Std.ExtDHashMap.get?_insert, beq_iff_eq])
+  repeat' (rw [read_register_state]; simp [Std.ExtDHashMap.get?_insert, beq_iff_eq])
   simp [resetControls, Std.ExtDHashMap.get?_insert, beq_iff_eq]
 
 private theorem gpr_loop_preserves_reset_controls (state : MState) (gprs : Gprs) (registers : List (Fin 31)) :

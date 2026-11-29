@@ -98,4 +98,18 @@ theorem run_terminal_unique (fuel₁ fuel₂ : Nat) (s : MState)
   · have e : fuel₂ + (fuel₁ - fuel₂) = fuel₁ := by omega
     rw [← e, run_terminal_stable _ _ _ h₂]
 
+theorem write_register_state (state : MState) (r : Register) (value : RegisterType r) :
+    (Sail.writeReg r value).run state = .ok () {state with regs := state.regs.insert r value} := rfl
+
+theorem read_register_state (state : MState) (r : Register) :
+    (Sail.readReg r).run state =
+      match state.regs.get? r with
+      | some value => .ok value state
+      | none => .error .Unreachable state := by
+  unfold Sail.readReg PreSail.readReg
+  rw [EStateM.run_bind]
+  rw [show (get : SailM MState).run state = .ok state state from rfl]
+  dsimp only
+  cases stored : state.regs.get? r <;> rfl
+
 end ZkvmRef
