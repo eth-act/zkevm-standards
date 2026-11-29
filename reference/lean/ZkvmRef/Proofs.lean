@@ -7,3 +7,4 @@ import ZkvmRef.Proofs.Target
 import ZkvmRef.Proofs.IO
 import ZkvmRef.Proofs.Runtime
 import ZkvmRef.Proofs.Boot
+import ZkvmRef.Proofs.PhysicalAccess

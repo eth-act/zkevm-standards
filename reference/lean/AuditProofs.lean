@@ -104,3 +104,7 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.halt_with_cannot_overwrite
 #audit_proof ZkvmRef.host_fault_is_terminal
 #audit_proof ZkvmRef.failed_stub_fetch_uses_instruction_step
+#audit_proof ZkvmRef.pma_range_subset_iff
+#audit_proof ZkvmRef.pma_has_no_matching_region_at_gap
+#audit_proof ZkvmRef.pma_missing_region_faults
+#audit_proof ZkvmRef.physical_access_gap_faults

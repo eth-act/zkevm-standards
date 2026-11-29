@@ -68,13 +68,14 @@ theorem validated_image_boots (profile : MemoryProfile) (elf input : ByteArray)
     (sizes : ∀ segment ∈ image.elf.phdrs, segment.ptype = 1 →
       0 ≤ segment.filesz ∧ segment.filesz ≤ segment.memsz)
     (fits : input.size ≤ profile.input.size.toNat) :
-    ∃ final, boot profile elf input gprs = .ok final := by
+    ∃ final, boot profile elf input gprs = .ok final ∧
+      final.regs.get? Register.pma_regions = some (zkvm_pma_regions image.regions) := by
   obtain ⟨starting, initialized, misa, status, security⟩ := initial_has_reset_controls gprs
   simp only [resetControls] at misa status security
   obtain ⟨misaValue, misaReady⟩ := Option.isSome_iff_exists.mp misa
   obtain ⟨statusValue, statusReady⟩ := Option.isSome_iff_exists.mp status
   obtain ⟨securityValue, securityReady⟩ := Option.isSome_iff_exists.mp security
-  obtain ⟨loaded, installed, profileReady, _⟩ := installer_returns_from_initialized_controls
+  obtain ⟨loaded, installed, profileReady, mapped, _⟩ := installer_returns_from_initialized_controls
     starting profile image (byteVector elf) misaValue statusValue securityValue misaReady statusReady securityReady sizes
   have loadedResult : load profile elf starting = .ok loaded := by
     unfold load
@@ -83,12 +84,15 @@ theorem validated_image_boots (profile : MemoryProfile) (elf input : ByteArray)
     simp [install, runM, installed]
     rfl
   have inputReady := provide_input_exact loaded profile (byteVector input) profileReady fits
-  have inputResult : ∃ ready, provideInput input loaded = .ok ready := by
+  have inputResult : ∃ ready, provideInput input loaded = .ok ready ∧
+      ready.regs.get? Register.pma_regions = some (zkvm_pma_regions image.regions) := by
     unfold provideInput runM
     rw [inputReady]
-    exact ⟨_, rfl⟩
-  obtain ⟨ready, finalInput⟩ := inputResult
-  refine ⟨ready, ?_⟩
+    refine ⟨_, rfl, ?_⟩
+    have different : (Register.zkvm_input_size == Register.pma_regions) = false := rfl
+    simp only [Std.ExtDHashMap.get?_insert, different, Bool.false_eq_true, dite_false, mapped]
+  obtain ⟨ready, finalInput, finalMap⟩ := inputResult
+  refine ⟨ready, ?_, finalMap⟩
   unfold boot
   rw [initialized]
   change (load profile elf starting >>= provideInput input) = .ok ready
@@ -106,8 +110,9 @@ theorem accepted_elf_boots (profile : MemoryProfile) (elf input : ByteArray) (gp
   | Ok returned =>
     have imageMatch : returned = image := by simpa [validate, validated] using accepted
     subst returned
-    exact validated_image_boots profile elf input gprs image accepted
+    obtain ⟨final, booted, _⟩ := validated_image_boots profile elf input gprs image accepted
       (validated_sizes_fit_segment_memory profile (byteVector elf) image validated) fits
+    exact ⟨final, booted⟩
 
 private theorem validate_accepted {profile : MemoryProfile} {file : ByteArray} {image : Image}
     (accepted : validate profile file = .ok image) :
