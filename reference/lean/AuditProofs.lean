@@ -69,3 +69,6 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.provide_input_exact
 #audit_proof ZkvmRef.oversized_input_leaves_state
 #audit_proof ZkvmRef.segment_loading_refines
+#audit_proof ZkvmRef.concrete_model_init_returns
+#audit_proof ZkvmRef.gpr_write_returns
+#audit_proof ZkvmRef.initial_returns

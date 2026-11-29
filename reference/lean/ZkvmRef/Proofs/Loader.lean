@@ -280,4 +280,59 @@ theorem segment_loading_refines {length : Nat} (state : MState) (file : Vector (
         simp [zkvm_is_load, show ZKVM_PT_LOAD = 1 from rfl, load]
       simp [zkvm_write_segments, skip, List.foldl_cons, segmentFileWrites, load, ih _ restBounds]
 
+private theorem write_register (state : MState) (r : Register) (value : RegisterType r) :
+    (Sail.writeReg r value).run state = .ok () {state with regs := state.regs.insert r value} := rfl
+
+private theorem read_reg_run (state : MState) (r : Register) :
+    (Sail.readReg r).run state =
+      match state.regs.get? r with
+      | some value => .ok value state
+      | none => .error .Unreachable state := by
+  unfold Sail.readReg PreSail.readReg
+  rw [EStateM.run_bind]
+  rw [show (get : SailM MState).run state = .ok state state from rfl]
+  dsimp only
+  cases stored : state.regs.get? r <;> rfl
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 4000000 in
+theorem concrete_model_init_returns : ∃ state, (sail_model_init ()).run (default : MState) = .ok () state := by
+  unfold sail_model_init
+  simp [EStateM.run_bind, write_register,
+    legalize_senvcfg, legalize_mseccfg, legalize_menvcfg,
+    currentlyEnabled.eq_def, hartSupports.eq_def, LeanRV64DExecutable.Functions.not,
+    Sail.assert, PreSail.assert, to_bits_checked, get_slice_int, initialize_registers, Sail.BitVec.toNatInt]
+  repeat' (rw [read_reg_run]; simp [Std.ExtDHashMap.get?_insert, beq_iff_eq])
+
+private theorem finite_gpr_total (state : MState) (word : BitVec 64) :
+    ∀ register : Fin 32, ∃ final, (wX (.Regno register.val) word).run state = .ok () final := by
+  simp only [Fin.forall_fin_succ, Fin.forall_fin_zero]
+  repeat' first | exact ⟨_, rfl⟩ | exact True.intro | constructor
+
+theorem gpr_write_returns (state : MState) (number : Nat) (valid : number < 32) (word : BitVec 64) :
+    ∃ final, (wX (.Regno number) word).run state = .ok () final :=
+  finite_gpr_total state word ⟨number, valid⟩
+
+private theorem gpr_loop_returns (state : MState) (gprs : Gprs) (registers : List (Fin 31)) :
+    ∃ final, (forIn registers () (fun (i : Fin 31) _ => do
+      wX (.Regno (i.val + 1)) (gprs i)
+      pure (ForInStep.yield ())) : SailM Unit).run state = .ok () final := by
+  induction registers generalizing state with
+  | nil => exact ⟨state, rfl⟩
+  | cons i rest ih =>
+    obtain ⟨next, written⟩ := gpr_write_returns state (i.val + 1) (by have within := i.isLt; omega) (gprs i)
+    rw [List.forIn_cons]
+    simp only [EStateM.run_bind, written]
+    exact ih next
+
+/-- The pinned model initializes successfully for every permitted choice of guest GPRs. -/
+theorem initial_returns (gprs : Gprs) : ∃ state, initial gprs = .ok state := by
+  obtain ⟨initialized, started⟩ := concrete_model_init_returns
+  obtain ⟨state, registers⟩ := gpr_loop_returns initialized gprs (List.finRange 31)
+  refine ⟨state, ?_⟩
+  unfold initial runM
+  simp only [EStateM.run_bind, started]
+  rw [registers]
+  rfl
+
 end ZkvmRef
