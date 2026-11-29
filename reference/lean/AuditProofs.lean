@@ -47,3 +47,7 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.accumulator_bytes_in_order
 #audit_proof ZkvmRef.accelerator_output_length_exact
 #audit_proof ZkvmRef.empty_accelerator_output_leaves_state
+#audit_proof ZkvmRef.temporary_pma_has_lowest_priority
+#audit_proof ZkvmRef.misaligned_pc_skips_data_access_decode
+#audit_proof ZkvmRef.jump_to_halfword_traps
+#audit_proof ZkvmRef.jalr_halfword_traps
