@@ -17,6 +17,7 @@ and, for the reference only:
 Run from the repository root after scripts/build-lean.sh:
     python3 reference/tests/run.py
 """
+import argparse
 import json
 import pathlib
 import re
@@ -42,6 +43,7 @@ GUESTS = REF / "tests" / "guests"
 ECHO_INPUT = (GUESTS / "echo.input").read_bytes()
 
 results = []
+compare_runner = None
 
 
 def report(name, ok, detail=""):
@@ -66,13 +68,47 @@ def build():
             link(src, out / "link.ld", out / "libzkvm_reference.a", out / f"{src.stem}.elf")
 
 
-def run_lean(profile, elf, workdir, canary=False):
-    r = subprocess.run([str(ZKVM_RUN), *(["--canary"] if canary else []), str(profile_path(profile)),
-                        str(elf), str(workdir / "input.bin")], capture_output=True, text=True)
+def run_backend(runner, profile, elf, workdir, canary=False, fuel=None):
+    args = [str(runner), *(["--canary"] if canary else []), str(profile_path(profile)),
+            str(elf), str(workdir / "input.bin")]
+    if fuel is not None:
+        args.append(str(fuel))
+    r = subprocess.run(args, capture_output=True, text=True)
     m = re.fullmatch(r"outcome=(.*) output=([0-9a-f]*) misaligned=(\d+)", r.stdout.strip())
     if r.returncode != 0 or not m:
         return f"error:{r.returncode}:{r.stdout.strip()}{r.stderr.strip()}", b"", None
     return m.group(1), bytes.fromhex(m.group(2)), int(m.group(3))
+
+
+def portable_observation(result):
+    outcome, output, misaligned = result
+    if outcome.startswith("stuck:"):
+        outcome = "stuck"
+    return outcome, output if outcome == "success" else b"", misaligned
+
+
+def run_lean(profile, elf, workdir, canary=False, fuel=None):
+    reference = run_backend(ZKVM_RUN, profile, elf, workdir, canary, fuel)
+    if compare_runner is not None:
+        other = run_backend(compare_runner, profile, elf, workdir, canary, fuel)
+        report(f"differential {profile}/{elf.stem} canary={canary} fuel={fuel}",
+               portable_observation(reference) == portable_observation(other),
+               f"Lean {reference!r}, C {other!r}")
+    return reference
+
+
+def compare_cli(args, reference, description):
+    if compare_runner is None:
+        return
+    other = subprocess.run([str(compare_runner), *args], capture_output=True, text=True)
+    reference_status = reference.stdout.split(maxsplit=1)[:1]
+    other_status = other.stdout.split(maxsplit=1)[:1]
+    if reference_status == ["UNDECODABLE"]:
+        reference_status = reference.stdout.split()
+        other_status = other.stdout.split()
+    report(f"differential {description}", (reference.returncode, reference_status) ==
+           (other.returncode, other_status),
+           f"Lean {reference.returncode} {reference.stdout!r}, C {other.returncode} {other.stdout!r} {other.stderr!r}")
 
 
 def sidecar(guest, profile, kind):
@@ -167,8 +203,9 @@ def rejection(name, elf_bytes, message, profile="reference-x"):
     elf.write_bytes(elf_bytes)
     (workdir / "input.bin").write_bytes(ECHO_INPUT)
     want = f"REJECT {message}"
-    r = subprocess.run([str(ZKVM_RUN), str(profile_path(profile)), str(elf), str(workdir / "input.bin")],
-                       capture_output=True, text=True)
+    args = [str(profile_path(profile)), str(elf), str(workdir / "input.bin")]
+    r = subprocess.run([str(ZKVM_RUN), *args], capture_output=True, text=True)
+    compare_cli(args, r, f"rejection {name}")
     ok = r.returncode == 2 and r.stdout.strip() == want
     report(f"reject {name} -> {want}", ok, f"exit {r.returncode} printed {r.stdout.strip()!r}{r.stderr.strip()!r}")
 
@@ -178,8 +215,9 @@ def validation(name, elf_bytes, expect, profile="reference-x"):
     workdir.mkdir(parents=True, exist_ok=True)
     elf = workdir / "guest.elf"
     elf.write_bytes(elf_bytes)
-    r = subprocess.run([str(ZKVM_RUN), "--validate", str(profile_path(profile)), str(elf)],
-                       capture_output=True, text=True)
+    args = ["--validate", str(profile_path(profile)), str(elf)]
+    r = subprocess.run([str(ZKVM_RUN), *args], capture_output=True, text=True)
+    compare_cli(args, r, f"validation {name}")
     report(f"validate {name}", (r.returncode, r.stdout.strip()) == expect,
            f"exit {r.returncode} printed {r.stdout.strip()!r}{r.stderr.strip()!r}")
 
@@ -228,13 +266,22 @@ def check_slots(profile):
 def exec_decodes(profile, elf):
     """`zkvm-run --check-exec-decodes` accepts an ELF whose execute-only segment holds only
     instructions."""
-    r = subprocess.run([str(ZKVM_RUN), "--check-exec-decodes", str(profile_path(profile)), str(elf)],
-                       capture_output=True, text=True)
+    args = ["--check-exec-decodes", str(profile_path(profile)), str(elf)]
+    r = subprocess.run([str(ZKVM_RUN), *args], capture_output=True, text=True)
+    compare_cli(args, r, f"decode validation {elf.name}")
     report(f"check-exec-decodes {profile}/{elf.name} -> OK", r.returncode == 0 and r.stdout.strip() == "OK",
            f"exit {r.returncode} printed {r.stdout.strip()!r}{r.stderr.strip()!r}")
 
 
 def main():
+    global compare_runner
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compare", type=pathlib.Path, help="compare a second executable on the same fixtures")
+    args = parser.parse_args()
+    if args.compare is not None:
+        compare_runner = args.compare.resolve()
+        if not compare_runner.is_file():
+            parser.error(f"comparison executable does not exist: {compare_runner}")
     build()
 
     for src in sorted(GUESTS.glob("*.c")):
@@ -293,6 +340,9 @@ def main():
         accepted(f"{profile}/stripped-runtime", patched(clear_sections, profile, "constructors"),
                  "failure:37", b"PABMba", profile, private_input=b"")
     exec_decodes("reference-x", BUILD / "reference-x" / "echo.elf")
+    outcome, _, _ = run_lean("reference-x", BUILD / "reference-x" / "echo.elf",
+                              BUILD / "runs" / "reference-x" / "echo", fuel=0)
+    report("zero fuel reports a budget limit", outcome == "lean_out_of_fuel", outcome)
 
     passed = sum(results)
     failed = len(results) - passed

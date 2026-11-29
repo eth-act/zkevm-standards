@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Build the C runner from the same pinned Sail sources and configuration as Lean.
+set -euo pipefail
+REF="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+"$REF/scripts/fetch-sail.sh"
+SAIL="$REF/build/sail-0.20.2/sail/bin/sail"
+OUT="$REF/build/c"
+mkdir -p "$OUT"
+python3 "$REF/scripts/make-config.py" "$OUT/zkvm.json"
+(
+    cd "$REF/sail-riscv/model"
+    "$SAIL" --strict-var --strict-bitvector --strict-exponentials --require-version 0.20.2 \
+        --config "$OUT/zkvm.json" --memo-z3 --memo-z3-path "$OUT/sail_smt_cache" \
+        -c --c-no-main --c-no-rts \
+        --c-preserve zkvm_profile_error --c-preserve zkvm_validate \
+        --c-preserve zkvm_install --c-preserve zkvm_provide_input \
+        --c-preserve zkvm_step --c-preserve zkvm_exec_undecodable \
+        -o "$OUT/zkvm_model" riscv.sail_project "$REF/sail/zkvm.sail_project" \
+        I_insts M_insts postlude zkvm_extension_fallback zkvm_machine
+)
+python3 - "$OUT/zkvm.json" "$OUT/config-embedded.h" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+Path(sys.argv[2]).write_text("static const char model_config[] = " +
+                            json.dumps(Path(sys.argv[1]).read_text()) + ";\n")
+PY
+LIB="$("$SAIL" --dir)/lib"
+CC="${CC:-cc}"
+# Keep the upstream RTS storage and GMP handling. The zkVM platform wrapper
+# interposes on accesses to report an initialized-byte violation explicitly.
+"$CC" -std=gnu11 -O2 -I"$LIB" \
+    -Demulator_read_mem=sail_rts_read_mem \
+    -Demulator_read_mem_ifetch=sail_rts_read_mem_ifetch \
+    -Demulator_read_mem_exclusive=sail_rts_read_mem_exclusive \
+    -Demulator_write_mem=sail_rts_write_mem \
+    -Demulator_write_mem_exclusive=sail_rts_write_mem_exclusive \
+    -c "$LIB/rts.c" -o "$OUT/rts.o"
+"$CC" -std=gnu11 -O2 -I"$LIB" -I"$OUT" \
+    "$REF/c/main.c" "$LIB/sail.c" "$LIB/sail_failure.c" "$LIB/sail_config.c" \
+    "$LIB/elf.c" "$LIB/cJSON.c" "$OUT/rts.o" -lgmp -lm -o "$OUT/zkvm-run"

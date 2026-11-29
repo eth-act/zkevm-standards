@@ -14,7 +14,7 @@ and exercise it.
 | Sail     | Host functions of the static library: which exist, their     | `sail/zkvm/zkvm_host.sail`                       |
 |          | symbols, when they run, what they do                         |                                                  |
 | Sail     | Loader: ELF parsing, validation against the memory profile,  | `sail/zkvm/zkvm_loader.sail`                     |
-|          | the memory map, symbol binding                               |                                                  |
+|          | byte permissions and reference slot binding                               |                                                  |
 | Sail     | Machine initialisation: memory attributes, reset values,     | `sail/zkvm/zkvm_install.sail`                    |
 |          | segment bytes, host bindings, input                          |                                                  |
 | Sail     | One zkVM step: host function or instruction; every trap is a | `sail/zkvm/zkvm_step.sail`                       |
@@ -56,19 +56,20 @@ community.
 
 ```mermaid
 flowchart LR
-  L[load: validate ELF, install segments and memory map, bind library symbols, place input] --> S[PC = e_entry = _start]
-  S -->|host function _start: set sp, gp, ra| M[main runs as RV64IM]
-  M -->|PC reaches a bound symbol| H[host function: read_input, write_output, mem*]
+  L[load: validate ELF, install segments and memory map, bind reference ABI slots, set input] --> S[PC = e_entry = _start]
+  S -->|native CRT: initialize stack and gp, run constructors| M[main runs as RV64IM]
+  M -->|PC reaches a bound slot| H[host function: read_input, write_output, mem*]
   H -->|return to ra| M
-  M -->|returns to _start| E[halt: exit code a0]
+  M -->|CRT runs finalizers and calls the private exit slot| E[halt: low 32 bits of a0]
   M -->|trap or faulting host access| F[halt: fault]
   M -->|PC reaches an accelerator| U[unspecified]
 ```
 
-A static-library call is the PC reaching the address of a library symbol; the machine then performs
-the host function instead of fetching. `_start` is a host function too: the first time it calls
-`main`, and `main` returning to it ends the run with `main`'s return value (0 = success). Any trap
-ends the run with a fault.
+A reference ABI call dispatches only at the entry of a checked slot. The
+loader recognizes its marker words in file-backed executable bytes. The
+native CRT calls initializers, `main`, and finalizers. Its private exit slot
+halts with the saved return code. A hardware trap ends the guest run with a
+fault. Generic ELF loading does not need any reference slots or symbol table.
 
 The base layer holds the machine, the loader core and the run loop. Each standard adds its part
 (host functions, loader checks, trap handling) in its own layer, with a `Normative requirements`
@@ -84,6 +85,7 @@ release and the `lean-sail` dependency. From the repository root:
 git submodule update --init reference/sail-riscv
 reference/scripts/build-lean.sh      # generate the Lean model, build it and reference/lean
 python3 reference/tests/run.py       # guests (with zero and canary registers) and loader rejections
+(cd reference/lean && lake env lean AuditProofs.lean)
 python3 reference/scripts/check-requirements.py   # requirement IDs are tagged in the reference
 ```
 
@@ -105,15 +107,17 @@ the commit if the formatter cannot run.
   the target `riscv64im_zicclsm` (Zicclsm adds no instructions; see
   [`config/README.md`](config/README.md)). All of sail-riscv cannot be generated: its `instruction`
   type has 355 constructors and Lean allows at most 244 (see `scripts/build-lean.sh`).
-- Nothing is proved: the statements are definitions of type `Prop`.
+- The current axiom-audited theorems cover terminal stability and uniqueness,
+  the concrete loader acceptance predicate, and the implication from a
+  preserved progress invariant to absence of stuck prefixes.
 - Accelerator semantics are unspecified: a run that calls one ends with `unspecified:<symbol>`, and
   the compliance statements make no claim about it.
 - Reading memory that was never written (outside loaded segments and the input), or a register that
   has no initial value (see [`sail/README.md`](sail/README.md)), makes a run `stuck`: the generated
   model has no value for it.
-- Host functions are bound through the ELF symbol table, although the ELF standard builds the image
-  from program headers only; the loader rejects ELFs without `_start`, `main`, `read_input` or
-  `write_output` (#54).
+- Kernel primitives, the pinned Sail RISC-V model, and the generated
+  executable support layer remain in the trust boundary. The terminal
+  theorems do not establish instruction correctness or vendor proof soundness.
 
 ## Layout
 
