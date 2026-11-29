@@ -1,8 +1,27 @@
 import ZkvmRef.Run
 
-open LeanRV64DExecutable.Functions
+open Sail LeanRV64DExecutable.Functions
 
 namespace ZkvmRef
+
+theorem sail_run_lift {ε α : Type} (state : MState) (action : SailM α) :
+    (liftM action : ExceptT ε SailM α).run.run state =
+      match action.run state with
+      | .ok a s => .ok (.ok a) s
+      | .error error s => .error error s := by
+  change (action >>= fun value => pure (Except.ok value)).run state = _
+  rw [EStateM.run_bind]
+  cases action.run state <;> rfl
+
+theorem sail_run_lift_bind {ε α β : Type} (state : MState) (action : SailM α)
+    (next : α → ExceptT ε SailM β) :
+    ((liftM action >>= next).run).run state =
+      match action.run state with
+      | .ok a s => (next a).run.run s
+      | .error error s => .error error s := by
+  change ((liftM action : ExceptT ε SailM α).run >>= ExceptT.bindCont next).run state = _
+  rw [EStateM.run_bind, sail_run_lift]
+  cases action.run state <;> rfl
 
 /-- The generated exit hook interprets only the low 32 bits of the ABI register. -/
 theorem exit_hook_selects_c_int (a0 : BitVec 64) :

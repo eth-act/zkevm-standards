@@ -19,25 +19,6 @@ theorem misaligned_pc_skips_data_access_decode (state : MState) (pc : BitVec 64)
   simp only [bne_iff_ne, if_pos misaligned]
   rfl
 
-private theorem run_lift {ε α : Type} (state : MState) (action : SailM α) :
-    (liftM action : ExceptT ε SailM α).run.run state =
-      match action.run state with
-      | .ok a s => .ok (.ok a) s
-      | .error error s => .error error s := by
-  change (action >>= fun value => pure (Except.ok value)).run state = _
-  rw [EStateM.run_bind]
-  cases action.run state <;> rfl
-
-private theorem run_lift_bind {ε α β : Type} (state : MState) (action : SailM α)
-    (next : α → ExceptT ε SailM β) :
-    ((liftM action >>= next).run).run state =
-      match action.run state with
-      | .ok a s => (next a).run.run s
-      | .error error s => .error error s := by
-  change ((liftM action : ExceptT ε SailM α).run >>= ExceptT.bindCont next).run state = _
-  rw [EStateM.run_bind, run_lift]
-  cases action.run state <;> rfl
-
 theorem jump_to_halfword_traps (state : MState) (target : BitVec 64)
     (even : Sail.BitVec.access target 0 = 0#1)
     (halfword : Sail.BitVec.access target 1 = 1#1)
@@ -48,8 +29,8 @@ theorem jump_to_halfword_traps (state : MState) (target : BitVec 64)
   simp [jump_to, ext_control_check_pc, even, halfword, Sail.assert, PreSail.assert,
     SailME.run, PreSail.PreSailME.run, EStateM.run_bind, trueBit,
     LeanRV64DExecutable.Functions.not]
-  rw [run_lift_bind, uncompressed]
-  simp only [if_true, run_lift]
+  rw [sail_run_lift_bind, uncompressed]
+  simp only [if_true, sail_run_lift]
   cases (memory_exception (.Virtaddr target) (.E_Fetch_Addr_Align ())).run state <;> rfl
 
 private theorem clearing_bit_zero (target : BitVec 64) :

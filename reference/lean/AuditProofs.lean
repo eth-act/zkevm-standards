@@ -94,3 +94,9 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.installation_depends_only_on_loaded_file_bytes
 #audit_proof ZkvmRef.equal_validated_programs_boot_identically
 #audit_proof ZkvmRef.elf_section_metadata_does_not_change_boot
+#audit_proof ZkvmRef.sail_run_lift
+#audit_proof ZkvmRef.sail_run_lift_bind
+#audit_proof ZkvmRef.memcpy_empty_only_returns
+#audit_proof ZkvmRef.memmove_empty_only_returns
+#audit_proof ZkvmRef.memset_empty_only_returns
+#audit_proof ZkvmRef.memcmp_empty_sets_zero_return
