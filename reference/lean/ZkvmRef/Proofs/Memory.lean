@@ -66,4 +66,40 @@ theorem loadable_memory_iff (space : zkvm_range) (regions : List zkvm_range) :
     · rintro ⟨⟨⟨nonzero, bounds⟩, elements⟩, separated, pairwise⟩
       exact ⟨nonzero, bounds, separated, elements, pairwise⟩
 
+
+/-- The compiled split operation removes every byte of the carved range from
+an input ordered by interval start. The early-exit branch uses that order. -/
+theorem unpaint_removes_interval (regions : List zkvm_interval) (lo hi addr : Int)
+    (ordered : regions.Pairwise (fun a b => a.lo ≤ b.lo))
+    (inside : lo ≤ addr ∧ addr < hi) :
+    ¬ ∃ r ∈ zkvm_unpaint regions lo hi, r.lo ≤ addr ∧ addr < r.hi := by
+  induction regions with
+  | nil => simp [zkvm_unpaint]
+  | cons r rest ih =>
+    obtain ⟨orderedHead, orderedRest⟩ := List.pairwise_cons.mp ordered
+    have noRemainder := ih orderedRest
+    simp only [zkvm_unpaint]
+    split
+    · rename_i headAfter
+      have start : hi ≤ r.lo := by simpa using headAfter
+      rintro ⟨q, member, atByte⟩
+      rcases List.mem_cons.mp member with eq | member
+      · subst q
+        omega
+      · have later := orderedHead q member
+        omega
+    · split
+      · rename_i headBefore
+        have stop : r.hi ≤ lo := by simpa using headBefore
+        rintro ⟨q, member, atByte⟩
+        rcases List.mem_cons.mp member with eq | member
+        · subst q
+          omega
+        · exact noRemainder ⟨q, member, atByte⟩
+      · have cutLeft : ¬ (r.lo ≤ addr ∧ addr < lo) := by omega
+        have cutRight : ¬ (hi ≤ addr ∧ addr < r.hi) := by omega
+        split
+        · split <;> simp_all [List.mem_cons]
+        · split <;> simp_all [List.mem_cons]
+
 end ZkvmRef
