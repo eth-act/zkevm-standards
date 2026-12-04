@@ -1,5 +1,5 @@
 name = "zkvm-ref"
-defaultTargets = ["ZkvmRef", "zkvm-run"]
+defaultTargets = ["ZkvmRef", "sail-elf-check", "sail-termination-check"]
 
 [[require]]
 name = "Lean_RV64D_executable"
@@ -9,5 +9,9 @@ path = "../build/lean/Lean_RV64D_executable"
 name = "ZkvmRef"
 
 [[lean_exe]]
-name = "zkvm-run"
-root = "Main.Run"
+name = "sail-elf-check"
+root = "Main.ElfCheck"
+
+[[lean_exe]]
+name = "sail-termination-check"
+root = "Main.Termination"

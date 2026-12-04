@@ -88,13 +88,12 @@ python3 reference/tests/run.py       # guests (with zero and canary registers) a
 python3 reference/scripts/check-requirements.py   # requirement IDs are tagged in the reference
 ```
 
-`reference/lean/.lake/build/bin/zkvm-run [--canary] PROFILE ELF INPUT [FUEL]` runs one guest and
-prints `outcome=… output=<hex> misaligned=<count>`, or `REJECT <message>` (exit 2) if the loader
-rejects the ELF. Integer registers `x1`…`x31` start at 0, or at a distinct nonzero pattern with
-`--canary`; the standards leave them unspecified, so a guest's observation must not change.
-`zkvm-run --validate PROFILE ELF` runs only the loader's checks (`OK` or `REJECT <message>`), and
-`zkvm-run --check-exec-decodes PROFILE ELF` also checks that execute-only segments hold only RV64IM
-instructions (`OK` or `UNDECODABLE 0x<address>`).
+The build produces two commands under `reference/lean/.lake/build/bin/`.
+`sail-elf-check --validate PROFILE ELF` reports loader admission (`OK` or `REJECT <message>`).
+`sail-elf-check --check-exec-decodes PROFILE ELF` separately observes whether file-backed
+execute-only segments decode as RV64IM instructions (`OK` or `UNDECODABLE 0x<address>`).
+Decoding is not an admission rule. The standalone fixture suite uses `sail-termination-check`
+for finite boot-to-terminal witnesses; it is not a vendor backend.
 
 Contributors: run `reference/scripts/install-git-hooks.sh` once; the pre-commit hook formats staged
 markdown under `reference/` with `reference/scripts/md-wrap-prose` (needs `prettier`) and refuses
@@ -127,7 +126,7 @@ the commit if the formatter cannot run.
 | [`config/`](config/README.md)                   | sail-riscv configuration overlays                |
 | [`scripts/`](scripts/README.md)                 | build scripts                                    |
 | [`memory-profiles/`](memory-profiles/README.md) | memory profiles                                  |
-| [`lean/`](lean/README.md)                       | Lean reference and `zkvm-run`                    |
+| [`lean/`](lean/README.md)                       | Lean statements and Sail component executables   |
 | [`tests/`](tests/README.md)                     | stub library, linker script, guests, test runner |
 | `sail-riscv/`                                   | pinned sail-riscv submodule (unmodified)         |
 | `build/`                                        | generated, ignored                               |

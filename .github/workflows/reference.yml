@@ -33,14 +33,14 @@ jobs:
             reference/lean/.lake
           key: reference-lean-${{ hashFiles('reference/sail/**', 'reference/config/**', 'reference/sail-riscv/model/**') }}
 
-      - name: Build the Lean reference
+      - name: Build the Sail components
         run: reference/scripts/build-lean.sh
 
       - name: Audit witness dependencies
         working-directory: reference/lean
         run: lake env lean AuditProofs.lean
 
-      - name: Tests
+      - name: ELF checker and termination witnesses
         run: python3 reference/tests/run.py
 
       - name: Requirement tags

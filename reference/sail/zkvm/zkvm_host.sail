@@ -300,8 +300,8 @@ function zkvm_memcmp() -> unit = {
   zkvm_ret()
 }
 
-// Pure kernel interface shared by the generated Lean and C executables.
-val zkvm_accel_kernel = pure {c: "zkvm_c_accel_kernel", lean: "zkvmAccelKernel"} :
+// Pure kernel interface implemented by Lean.
+val zkvm_accel_kernel = pure {lean: "zkvmAccelKernel"} :
   (bits(8), list(bits(8))) -> list(bits(8))
 
 struct zkvm_accel_slice = {

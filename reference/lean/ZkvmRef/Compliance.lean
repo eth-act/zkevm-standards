@@ -1,8 +1,8 @@
 /-
-Statements of compliance with the merged zkvm-standards, relative to the reference machine:
-what a zkVM (`Compliant` and its parts) and a vendor static library (`StaticLibraryConforms`,
-`ImplementsHost`) must satisfy. Definitions only; nothing here is proved. Statements about the
-reference loader itself are in ZkvmRef/LoaderSpec.lean.
+Component predicates relative to the Sail machine, not a platform-wide compliance claim.
+Accepted-proof conclusions assume the corresponding vendor soundness predicate.
+Boot and progress results carry their stated premises. Independent loader statements
+are in ZkvmRef/LoaderSpec.lean.
 -/
 import ZkvmRef.Loader
 import ZkvmRef.Machine
@@ -42,7 +42,9 @@ def Rejects (p : MemoryProfile) (elf : ByteArray) : Prop :=
 
 /-- An abstract zkVM: setup (loading), execution, and two kinds of verifiers.
 `verify1` checks proofs of successful runs with a given output; `verify2` checks proofs of
-runs with a given output and exit code. `failureCode d` is the code the zkVM reports when
+runs with a given output and exit code. Vendors must implement at least one API [TER6];
+both fields let us state each alternative's proof obligations, not show that a vendor meets them.
+`failureCode d` is the code the zkVM reports when
 `main` returns `d ≠ 0`: the termination standard mandates only the distinction between zero
 and non-zero, and "the range of error codes a zkVM preserves is vendor-defined". -/
 structure ZkVM where
@@ -81,7 +83,8 @@ def ObsMatches (z : ZkVM) (vendor reference : Observation) : Prop :=
     (vendor.outcome = z.reported reference.outcome ∨
       (reference.outcome = .fault ∧ ∃ c, c ≠ 0 ∧ vendor.outcome = .failure c))
 
-/-- The zkVM accepts exactly the ELFs the reference loader accepts. -/
+/-- Model agreement only: the zkVM accepts exactly the ELFs this Sail loader accepts.
+This predicate does not establish that either implementation meets the written standard. -/
 def LoaderConforms (z : ZkVM) (p : MemoryProfile) : Prop :=
   ∀ elf, z.setup elf = none ↔ Rejects p elf
 
@@ -108,12 +111,6 @@ def Type2Sound (z : ZkVM) (p : MemoryProfile) : Prop :=
 def Type1Complete (z : ZkVM) (p : MemoryProfile) : Prop :=
   ∀ elf prog input out, z.setup elf = some prog → Halts p elf input ⟨.success, out⟩ →
     ∃ π, z.verify1 prog out π = true
-
-/-- A compliant zkVM reports failures with non-zero codes, conforms in loading and execution,
-and is sound for one proof type. [TER6] -/
-def Compliant (z : ZkVM) (p : MemoryProfile) : Prop :=
-  FailureCodesNonZero z ∧ LoaderConforms z p ∧ ExecutionConforms z p ∧
-    (Type1Sound z p ∨ Type2Sound z p)
 
 -- Static library
 

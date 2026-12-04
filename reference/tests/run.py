@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests of the Lean reference: each guest must produce its expected observation, and
-zkvm-run must reject malformed ELFs with the exact loader message.
+"""Sail component tests: guests must produce their expected observations, and
+the ELF checker must reject malformed ELFs with the exact loader message.
 
 Each guest `guests/<name>.c` has its expectations in sidecar files, in zkevm-test-monitor's
 format (https://github.com/eth-act/zkevm-test-monitor/tree/main/tests/eth-act-standards):
@@ -29,7 +29,9 @@ import sys
 ROOT = pathlib.Path.cwd()
 REF = ROOT / "reference"
 BUILD = REF / "build" / "tests"
-ZKVM_RUN = REF / "lean" / ".lake" / "build" / "bin" / "zkvm-run"
+BIN = REF / "lean" / ".lake" / "build" / "bin"
+ELF_CHECK = BIN / "sail-elf-check"
+TERMINATION_CHECK = BIN / "sail-termination-check"
 PROFILES = ["reference-x", "reference-rx"]
 CC = "riscv64-unknown-elf-gcc"
 CFLAGS = [
@@ -42,7 +44,6 @@ GUESTS = REF / "tests" / "guests"
 ECHO_INPUT = (GUESTS / "echo.input").read_bytes()
 
 results = []
-compare_runner = None
 
 
 def report(name, ok, detail=""):
@@ -67,8 +68,8 @@ def build():
             link(src, out / "link.ld", out / "libzkvm_reference.a", out / f"{src.stem}.elf")
 
 
-def run_backend(runner, profile, elf, workdir, canary=False, fuel=None):
-    args = [str(runner), *(["--canary"] if canary else []), str(profile_path(profile)),
+def run_backend(profile, elf, workdir, canary=False, fuel=None):
+    args = [str(TERMINATION_CHECK), *(["--canary"] if canary else []), str(profile_path(profile)),
             str(elf), str(workdir / "input.bin")]
     if fuel is not None:
         args.append(str(fuel))
@@ -77,37 +78,6 @@ def run_backend(runner, profile, elf, workdir, canary=False, fuel=None):
     if r.returncode != 0 or not m:
         return f"error:{r.returncode}:{r.stdout.strip()}{r.stderr.strip()}", b"", None
     return m.group(1), bytes.fromhex(m.group(2)), int(m.group(3))
-
-
-def portable_observation(result):
-    outcome, output, misaligned = result
-    if outcome.startswith("stuck:"):
-        outcome = "stuck"
-    return outcome, output if outcome == "success" else b"", misaligned
-
-
-def run_lean(profile, elf, workdir, canary=False, fuel=None):
-    reference = run_backend(ZKVM_RUN, profile, elf, workdir, canary, fuel)
-    if compare_runner is not None:
-        other = run_backend(compare_runner, profile, elf, workdir, canary, fuel)
-        report(f"differential {profile}/{elf.stem} canary={canary} fuel={fuel}",
-               portable_observation(reference) == portable_observation(other),
-               f"Lean {reference!r}, C {other!r}")
-    return reference
-
-
-def compare_cli(args, reference, description):
-    if compare_runner is None:
-        return
-    other = subprocess.run([str(compare_runner), *args], capture_output=True, text=True)
-    reference_status = reference.stdout.split(maxsplit=1)[:1]
-    other_status = other.stdout.split(maxsplit=1)[:1]
-    if reference_status == ["UNDECODABLE"]:
-        reference_status = reference.stdout.split()
-        other_status = other.stdout.split()
-    report(f"differential {description}", (reference.returncode, reference_status) ==
-           (other.returncode, other_status),
-           f"Lean {reference.returncode} {reference.stdout!r}, C {other.returncode} {other.stdout!r} {other.stderr!r}")
 
 
 def sidecar(guest, profile, kind):
@@ -120,7 +90,7 @@ def sidecar(guest, profile, kind):
 
 
 def expected_outcome(text):
-    """zkvm-run's outcome string for an `.outcome` file's contents (None: success)."""
+    """Termination observation for an `.outcome` file's contents (None: success)."""
     if text is None:
         return "success"
     words = text.decode().split()
@@ -152,7 +122,7 @@ def case(guest, profile):
     problems = []
     for canary in (False, True):
         regs = "canary" if canary else "zero"
-        got_outcome, got_output, got_mis = run_lean(profile, elf, workdir, canary)
+        got_outcome, got_output, got_mis = run_backend(profile, elf, workdir, canary)
         if (got_outcome, got_output) != (outcome, output):
             problems.append(f"{regs} registers: got {got_outcome} {got_output!r}")
         if misaligned is not None and got_mis != misaligned:
@@ -198,24 +168,24 @@ def rejection(name, elf_bytes, message, profile="reference-x"):
     workdir.mkdir(parents=True)
     elf = workdir / "guest.elf"
     elf.write_bytes(elf_bytes)
-    (workdir / "input.bin").write_bytes(ECHO_INPUT)
     want = f"REJECT {message}"
-    args = [str(profile_path(profile)), str(elf), str(workdir / "input.bin")]
-    r = subprocess.run([str(ZKVM_RUN), *args], capture_output=True, text=True)
-    compare_cli(args, r, f"rejection {name}")
+    r = subprocess.run([str(ELF_CHECK), "--validate", str(profile_path(profile)), str(elf)],
+                       capture_output=True, text=True)
     ok = r.returncode == 2 and r.stdout.strip() == want
     report(f"reject {name} -> {want}", ok, f"exit {r.returncode} printed {r.stdout.strip()!r}{r.stderr.strip()!r}")
 
 
-def validation(name, elf_bytes, expect, profile="reference-x"):
+def validation(name, elf_bytes, expect, profile="reference-x", mode="--validate"):
     workdir = BUILD / "validate" / name
     workdir.mkdir(parents=True, exist_ok=True)
     elf = workdir / "guest.elf"
     elf.write_bytes(elf_bytes)
-    args = ["--validate", str(profile_path(profile)), str(elf)]
-    r = subprocess.run([str(ZKVM_RUN), *args], capture_output=True, text=True)
-    compare_cli(args, r, f"validation {name}")
-    report(f"validate {name}", (r.returncode, r.stdout.strip()) == expect,
+    check_elf(name, [mode, str(profile_path(profile)), str(elf)], expect)
+
+
+def check_elf(name, args, expect):
+    r = subprocess.run([str(ELF_CHECK), *args], capture_output=True, text=True)
+    report(name, (r.returncode, r.stdout.strip()) == expect,
            f"exit {r.returncode} printed {r.stdout.strip()!r}{r.stderr.strip()!r}")
 
 
@@ -227,15 +197,17 @@ def accepted(name, elf_bytes, outcome, output, profile="reference-x", private_in
     elf = workdir / "guest.elf"
     elf.write_bytes(elf_bytes)
     (workdir / "input.bin").write_bytes(private_input)
-    got_outcome, got_output, _ = run_lean(profile, elf, workdir)
-    report(f"accept {name} -> {outcome} {output!r}", (got_outcome, got_output) == (outcome, output),
-           f"got {got_outcome} {got_output!r}")
+    for canary in (False, True):
+        got_outcome, got_output, _ = run_backend(profile, elf, workdir, canary)
+        report(f"accept {name} (canary={canary}) -> {outcome} {output!r}",
+               (got_outcome, got_output) == (outcome, output),
+               f"got {got_outcome} {got_output!r}")
 
 
 def check_slots(profile):
     elf = BUILD / profile / "echo.elf"
     data = elf.read_bytes()
-    raw = subprocess.check_output([str(ZKVM_RUN), "--list-slots"], text=True)
+    raw = subprocess.check_output([str(TERMINATION_CHECK), "--list-slots"], text=True)
     slots = [(int(number), symbol, tuple(map(int, words)))
              for number, symbol, *words in map(str.split, raw.splitlines())]
     base = int(json.loads(profile_path(profile).read_text())["memory"][0]["base"], 16)
@@ -260,25 +232,8 @@ def check_slots(profile):
            (symbols.get("_stack_bottom"), symbols.get("_stack_top")) == bounds)
 
 
-def exec_decodes(profile, elf):
-    """`zkvm-run --check-exec-decodes` accepts an ELF whose execute-only segment holds only
-    instructions."""
-    args = ["--check-exec-decodes", str(profile_path(profile)), str(elf)]
-    r = subprocess.run([str(ZKVM_RUN), *args], capture_output=True, text=True)
-    compare_cli(args, r, f"decode validation {elf.name}")
-    report(f"check-exec-decodes {profile}/{elf.name} -> OK", r.returncode == 0 and r.stdout.strip() == "OK",
-           f"exit {r.returncode} printed {r.stdout.strip()!r}{r.stderr.strip()!r}")
-
-
 def main():
-    global compare_runner
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compare", type=pathlib.Path, help="compare a second executable on the same fixtures")
-    args = parser.parse_args()
-    if args.compare is not None:
-        compare_runner = args.compare.resolve()
-        if not compare_runner.is_file():
-            parser.error(f"comparison executable does not exist: {compare_runner}")
+    argparse.ArgumentParser(description=__doc__).parse_args()
     build()
 
     for src in sorted(GUESTS.glob("*.c")):
@@ -357,6 +312,7 @@ def main():
 
     for profile in PROFILES:
         check_slots(profile)
+        validation(f"{profile}/stripped-validate", patched(clear_sections, profile), (0, "OK"), profile)
         for label, edit in [("stripped", clear_sections), ("altered-sections", alter_sections),
                             ("reordered-loads", reverse_load_headers)]:
             accepted(f"{profile}/{label}", patched(edit, profile), "success", b"len=10;mvkz olleh", profile)
@@ -386,15 +342,34 @@ def main():
            re.search(r"\bjalr\b.*<memcpy>", listing) is not None and
            re.search(r"(?m)^[0-9a-f]+ T memcpy$", symbols) is not None)
     accepted("lto-strong-memcpy", lto.read_bytes(), "success", b"", "reference-x")
-    exec_decodes("reference-x", BUILD / "reference-x" / "echo.elf")
-    outcome, _, _ = run_lean("reference-x", BUILD / "reference-x" / "echo.elf",
-                              BUILD / "runs" / "reference-x" / "echo", fuel=0)
-    report("zero fuel reports a budget limit", outcome == "lean_out_of_fuel", outcome)
+    echo = BUILD / "reference-x" / "echo.elf"
+    p = str(profile_path("reference-x"))
+    check_elf("decode echo", ["--check-exec-decodes", p, str(echo)], (0, "OK"))
+    refused = BUILD / "reject" / "bad-magic" / "guest.elf"
+    r = subprocess.run([str(TERMINATION_CHECK), p, str(refused), str(GUESTS / "echo.input")],
+                       capture_output=True, text=True)
+    report("termination refuses malformed ELF",
+           (r.returncode, r.stdout.strip()) == (2, "REJECT bad magic"), r.stdout + r.stderr)
+    check_elf("unknown checker option", ["--unknown", p, str(echo)], (1, ""))
+    check_elf("missing ELF argument", ["--validate", p], (1, ""))
+    check_elf("missing ELF file", ["--validate", p, str(echo.with_name("not-built.elf"))], (1, ""))
+
+    def zero_instruction(data, loads):
+        off = struct.unpack_from("<Q", data, loads[0] + 8)[0]
+        struct.pack_into("<I", data, off, 0)
+
+    invalid_instruction = patched(both(clear_sections, zero_instruction))
+    validation("zero instruction is admitted", invalid_instruction, (0, "OK"))
+    validation("zero instruction does not decode", invalid_instruction,
+               (3, "UNDECODABLE 0x80000000"), mode="--check-exec-decodes")
+    workdir = BUILD / "runs" / "reference-x" / "echo"
+    for canary in (False, True):
+        outcome, _, _ = run_backend("reference-x", echo, workdir, canary=canary, fuel=0)
+        report(f"zero fuel reports a budget limit (canary={canary})", outcome == "lean_out_of_fuel", outcome)
     sample = ["--sample-prefix", "--canary", str(profile_path("reference-x")),
               str(BUILD / "reference-x" / "echo.elf"),
               str(BUILD / "runs" / "reference-x" / "echo" / "input.bin"), "0"]
-    observed = subprocess.run([str(ZKVM_RUN), *sample], capture_output=True, text=True)
-    compare_cli(sample, observed, "bounded sample")
+    observed = subprocess.run([str(TERMINATION_CHECK), *sample], capture_output=True, text=True)
     report("bounded sample labels its budget and initial registers",
            observed.returncode == 0 and observed.stdout.splitlines() == [
                "sample=bounded fuel=0 gprs=canary", "outcome=lean_out_of_fuel output= misaligned=0"],

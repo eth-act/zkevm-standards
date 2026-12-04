@@ -1,10 +1,10 @@
 # Tests
 
 `python3 reference/tests/run.py` (from the repository root, after `scripts/build-lean.sh`) builds
-every guest for both profiles and runs it with `zkvm-run` twice (integer registers `x1`…`x31` all
+every guest for both profiles and runs it with `sail-termination-check` twice (integer registers `x1`…`x31` all
 zero, then a canary pattern; both runs must give the expected observation, since the standards leave
 initial registers unspecified), checks the loader's rejection messages, and checks that
-`zkvm-run --check-exec-decodes` accepts the `echo` ELF under the `x` profile. It ends with
+`sail-elf-check --check-exec-decodes` accepts the `echo` ELF under the `x` profile. It ends with
 `passed N, failed M` and exits non-zero on any failure. Build products go to `../build/tests/`.
 
 ## Stub library and linker script
@@ -56,7 +56,7 @@ Summary of the current guests:
 | `null_load`, `null_store_fff`       | x       | fault (null page)                                            |
 | `stack_overflow`                    | x       | fault (stack guard)                                          |
 
-Rejections (`zkvm-run` prints `REJECT <message>`, exit 2): `echo.elf` patched for bad magic,
+Rejections (`sail-elf-check` prints `REJECT <message>`, exit 2): `echo.elf` patched for bad magic,
 ELFCLASS32, wrong machine, wrong type, misaligned entry, W^X, overlapping segments, a segment
 outside the address space, an unaligned executable segment, a segment in the input region, and the
 `rx` build of `echo` under the `x` profile.
