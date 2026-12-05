@@ -56,3 +56,5 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.scalar_counter_ignores_failed_fetch
 #audit_proof ZkvmRef.scalar_counter_uses_load_address
 #audit_proof ZkvmRef.scalar_counter_uses_store_address
+#audit_proof ZkvmRef.rv64im_reset_misa
+#audit_proof ZkvmRef.rv64_target_feature_checks
