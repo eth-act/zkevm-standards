@@ -78,4 +78,77 @@ theorem misaligned_stub_uses_instruction_step (state : MState) (pc : BitVec 64)
   | some binding => simp only [EStateM.run_bind,
       read_register_value (r := Register.PC) state pc storedPc, if_pos misaligned]
 
+/-- The private exit is an actual zkVM step, not a RISC-V return or an
+instruction executed at the guest's former `main` return address. Once
+that step is reached, extra fuel cannot change the exit code or output. -/
+theorem private_exit_slot_step (state fetched : MState) (pc a0 : BitVec 64)
+    (table : List zkvm_host_binding) (binding : zkvm_library_fn) (word : BitVec 32)
+    (running : state.regs.get? Register.zkvm_halt = some none)
+    (storedPc : state.regs.get? Register.PC = some pc)
+    (storedTable : state.regs.get? Register.zkvm_host_table = some table)
+    (found : (table.find? (fun entry => entry.addr == pc)).map (·.func) = some binding)
+    (aligned : Sail.BitVec.extractLsb pc 1 0 = 0#2)
+    (executable : (vmem_read_addr (.Virtaddr pc) 4 (.InstructionFetch ()) false false false).run state =
+      .ok (.Ok word) fetched)
+    (kind : binding.kind = .ZKVM_REF_EXIT)
+    (stillRunning : fetched.regs.get? Register.zkvm_halt = some none)
+    (readArg : (rX (.Regno 10)).run fetched = .ok a0 fetched) :
+    let code := a0.truncate 32
+    let halted := if code = 0 then zkvm_outcome.ZKVM_Success () else zkvm_outcome.ZKVM_Failure code
+    let final := {fetched with regs := fetched.regs.insert Register.zkvm_halt (some halted)}
+    step state = .ok final ∧
+      ∀ fuel, runFinal (fuel + 1) state = (⟨.ofHalt halted, output fetched⟩, final) := by
+  intro code halted final
+  have dispatch := reference_stub_dispatch_refines state fetched pc table binding word
+    running storedPc storedTable found aligned executable
+  have call : runM (zkvm_step ()) state = runM (zkvm_ref_exit ()) fetched := by
+    unfold runM
+    rw [dispatch]
+    simp only [zkvm_host_call, kind]
+  have exits : step state = .ok final := by
+    unfold step
+    rw [call, private_exit_hook_halts fetched a0 readArg stillRunning]
+    rfl
+  refine ⟨exits, fun fuel => ?_⟩
+  have notHalted : haltOf state = none := by simp only [haltOf, regOr, running]
+  have didHalt : haltOf final = some halted := by
+    simp only [final, haltOf, regOr, Std.ExtDHashMap.get?_insert_self]
+  have different : (Register.zkvm_halt == Register.zkvm_output_rev) = false := rfl
+  have sameOutput : output final = output fetched := by
+    simp only [output, outputRev, regOr, final, Std.ExtDHashMap.get?_insert,
+      different, Bool.false_eq_true, dite_false]
+  cases fuel <;> simp only [runFinal, notHalted, exits, didHalt, sameOutput]
+
+private theorem saved_exit_move (state : MState) (code : BitVec 64)
+    (saved : state.regs.get? Register.x18 = some code) :
+    (execute_ITYPE 0 (.Regidx 18) (.Regidx 10) .ADDI).run state =
+      .ok RETIRE_SUCCESS {state with regs := state.regs.insert Register.x10 code} := by
+  have source : (rX_bits (.Regidx 18)).run state = .ok code state := by
+    change (readReg Register.x18 >>= fun v => pure (regval_from_reg v)).run state = _
+    rw [EStateM.run_bind, read_register_value state code saved]
+    rfl
+  have store : (wX_bits (.Regidx 10) code).run state =
+      .ok () {state with regs := state.regs.insert Register.x10 code} := rfl
+  have arg : code + sign_extend (m := 64) (0 : BitVec 12) = code := by
+    rw [show (sign_extend (m := 64) (0 : BitVec 12)) = 0#64 from rfl, BitVec.add_zero]
+  unfold execute_ITYPE
+  simp only [EStateM.run_bind, source, EStateM.run_pure]
+  rw [arg, store]
+
+/-- In the linked priority fixture the restore word is `addi a0,s2,0`.
+The decoder reads the landing-pad extension control before checking the
+opcode. The move then overwrites `a0` irrespective of the finalizer's value. -/
+theorem crt_restore_saved_exit (state : MState) (code : BitVec 64)
+    (saved : state.regs.get? Register.x18 = some code)
+    (landing : (currentlyEnabled .Ext_Zicfilp).run state = .ok false state) :
+    (do execute (← encdec_backwards 0x00090513#32)).run state =
+      .ok RETIRE_SUCCESS {state with regs := state.regs.insert Register.x10 code} := by
+  have decoded : (encdec_backwards 0x00090513#32).run state =
+      .ok (.ITYPE (0, .Regidx 18, .Regidx 10, .ADDI)) state := by
+    unfold encdec_backwards
+    rw [EStateM.run_bind, EStateM.run_bind, landing]
+    rfl
+  rw [EStateM.run_bind, decoded]
+  exact saved_exit_move state code saved
+
 end ZkvmRef
