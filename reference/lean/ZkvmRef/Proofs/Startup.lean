@@ -1,4 +1,5 @@
 import ZkvmRef.Compliance
+import ZkvmRef.Proofs.Termination
 
 open Sail LeanRV64DExecutable.Functions
 
@@ -76,13 +77,6 @@ private theorem write_ra (s : MState) (v : BitVec 64) :
 
 private theorem write_sp (s : MState) (v : BitVec 64) :
     (wX (.Regno 2) v).run s = .ok () (put s Register.x2 v) := rfl
-
-private theorem read_a0 (s : MState) (v : BitVec 64)
-    (stored : s.regs.get? Register.x10 = some v) :
-    (rX (.Regno 10)).run s = .ok v s := by
-  change ((Sail.readReg Register.x10 >>= fun x => pure (regval_from_reg x)).run s) = _
-  rw [EStateM.run_bind, read_stored s v stored]
-  rfl
 
 private def setGp (s : MState) (gp : Option (BitVec 64)) : MState :=
   match gp with
@@ -186,19 +180,8 @@ theorem native_start_halts_on_return (s : MState) (entry a0 : BitVec 64)
   intro code outcome final
   have guestExit : step s = .ok final := by
     rw [step_at_start s entry table running atEntry aligned storedTable lookup]
-    unfold runM zkvm_start
-    simp only [EStateM.run_bind, read_stored (r := Register.zkvm_started) s true started,
-      if_true, read_a0 s a0 returned]
-    have lowBits : Sail.BitVec.extractLsb a0 31 0 = code := by
-      apply BitVec.eq_of_toNat_eq
-      simp [Sail.BitVec.extractLsb, BitVec.extractLsb, BitVec.extractLsb', code, BitVec.toNat_setWidth]
-    rw [lowBits]
-    have zero : (zeros : BitVec 32) = 0 := rfl
-    have exit : zkvm_exit code = zkvm_halt_with outcome := by
-      simp [zkvm_exit, outcome, zero]
-    rw [exit]
-    simp only [zkvm_halt_with, EStateM.run_bind, read_stored (r := Register.zkvm_halt) s none running,
-      write_state]
+    unfold runM
+    rw [native_exit_classifies_c_int s a0 running started returned]
     rfl
   have hRunning : haltOf s = none := by simp only [haltOf, regOr, running]
   have hFinal : haltOf final = some outcome := by
