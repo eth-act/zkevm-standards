@@ -77,6 +77,9 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.loader_byte_loop_refines
 #audit_proof ZkvmRef.segment_loading_refines
 #audit_proof ZkvmRef.installer_segment_phase
+#audit_proof ZkvmRef.native_reset_installs_entry
+#audit_proof ZkvmRef.loaded_pc_and_pma
+#audit_proof ZkvmRef.loaded_pc_at_entry_and_wx
 #audit_proof ZkvmRef.installed_load_byte
 #audit_proof ZkvmRef.segment_loading_permutation
 #audit_proof ZkvmRef.installed_observations_permutation

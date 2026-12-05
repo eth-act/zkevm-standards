@@ -1,5 +1,6 @@
 import ZkvmRef.LoaderSpec
 import ZkvmRef.Proofs.ElfParsing
+import ZkvmRef.Proofs.InstallReset
 
 open Sail LeanRV64DExecutable.Functions
 
@@ -592,5 +593,73 @@ theorem image_pma_respects_wx (img : Image) (s : MState)
       refine ⟨?_, ih⟩
       cases perm : h.perm <;> simp [zkvm_pma_region, perm]
   simpa only [WXRespected, pmaRegions, regOr, mapped] using regions
+
+private theorem image_setup_entry_frame (p : MemoryProfile) (img : Image) (s t : MState)
+    (ran : (imageSetup p img).run s = .ok () t) :
+    t.regs.get? Register.PC = some (to_bits_truncate img.elf.entry) ∧
+      t.regs.get? Register.pma_regions = some (zkvm_pma_regions img.regions) := by
+  let entry : BitVec 64 := to_bits_truncate img.elf.entry
+  let regions := zkvm_pma_regions img.regions
+  let staged := {s with regs := ((s.regs.insert Register.zkvm_profile p).insert
+    Register.pma_regions regions).insert Register.pc_reset_address (trunc (m := 64) entry)}
+  change (do zkvm_reset (); init_model "" : SailM Unit).run staged = .ok () t at ran
+  exact native_reset_installs_entry entry regions staged t
+    (by simp [staged, Std.ExtDHashMap.get?_insert_self, trunc, Sail.BitVec.truncate])
+    (by simp [staged, Std.ExtDHashMap.get?_insert]) ran
+
+/-- Successful `load` installs the validated entry PC and the exact PMA list,
+    for every starting state in which the installer succeeds. -/
+theorem loaded_pc_and_pma (p : MemoryProfile) (bytes : ByteArray) (img : Image)
+    (valid : validate p bytes = .ok img) (start final : MState)
+    (loaded : load p bytes start = .ok final) :
+    PcAtEntry img final ∧
+      final.regs.get? Register.pma_regions = some (zkvm_pma_regions img.regions) := by
+  have accepted : zkvm_validate p (byteVector bytes) = .Ok img := by
+    cases h : zkvm_validate p (byteVector bytes)
+    · simpa [validate, h] using valid
+    · simp [validate, h] at valid
+  have installed' : install p img bytes start = .ok final := by
+    simpa [load, valid] using loaded
+  have installed : (zkvm_install p img (byteVector bytes)).run start = .ok () final := by
+    cases h : (zkvm_install p img (byteVector bytes)).run start with
+    | ok value s =>
+      cases value
+      simp only [install, runM, h] at installed'
+      change Except.ok s = Except.ok final at installed'
+      cases installed'
+      rfl
+    | error e s =>
+      simp only [install, runM, h] at installed'
+      change Except.error e.print = Except.ok final at installed'
+      cases installed'
+  have fields := validated_elf_fields p (byteVector bytes) img accepted
+  have sizes (h : zkvm_phdr) (member : h ∈ img.elf.phdrs) (load : h.ptype = 1) :
+      0 ≤ h.filesz ∧ h.filesz ≤ h.memsz := by
+    have present : h ∈ elfLoadHeaders (byteVector bytes) := by
+      rw [← validated_load_headers p (byteVector bytes) img accepted]
+      exact List.mem_filter.mpr ⟨member, by simp [load]⟩
+    exact ⟨(admitted_load_payload_in_file p (byteVector bytes) fields.1 h present).2.1,
+      (fields.1.2.1 h present).1⟩
+  obtain ⟨resetState, ran, _, pcFrame, pmaFrame⟩ :=
+    installer_segment_phase p img (byteVector bytes) start final sizes installed
+  obtain ⟨entry, mapped⟩ := image_setup_entry_frame p img start resetState ran
+  refine ⟨?_, pmaFrame.trans mapped⟩
+  have nonnegative : 0 ≤ img.elf.entry := by
+    rw [fields.2.1]
+    exact elf_word_unsigned (byteVector bytes) 24 8
+  unfold PcAtEntry pc runM
+  rw [record_read, pcFrame, entry, truncated_address _ nonnegative]
+  change BitVec.ofNat 64 img.elf.entry.toNat = BitVec.ofInt 64 img.elf.entry
+  apply BitVec.toNat_inj.mp
+  simp [Int.toNat_emod nonnegative]
+
+/-- End-to-end entry and W^X: validation and successful installation suffice;
+    no post-reset PC, register contents or PMA frame is assumed. -/
+theorem loaded_pc_at_entry_and_wx (p : MemoryProfile) (bytes : ByteArray) (img : Image)
+    (valid : validate p bytes = .ok img) (start final : MState)
+    (loaded : load p bytes start = .ok final) :
+    PcAtEntry img final ∧ WXRespected final :=
+  let ⟨entry, mapped⟩ := loaded_pc_and_pma p bytes img valid start final loaded
+  ⟨entry, image_pma_respects_wx img final mapped⟩
 
 end ZkvmRef
