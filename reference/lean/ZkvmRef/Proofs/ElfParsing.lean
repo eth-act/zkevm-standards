@@ -79,11 +79,13 @@ private def parse_headers_step {length : Nat} (file : Vector (BitVec 8) length)
 
 private theorem parse_header_loop {length : Nat} (file : Vector (BitVec 8) length) (base high cursor : Int)
     (count : Nat) (remaining : (cursor + 1).toNat = count)
+    (predicate : zkvm_phdr → Prop)
+    (parsed : ∀ i ∈ wordRange high, predicate (zkvm_parse_phdr file (base + i * 56)))
     (accumulator : List zkvm_phdr)
-    (known : ∀ header ∈ accumulator, 0 ≤ header.filesz) :
+    (known : ∀ header ∈ accumulator, predicate header) :
     ∃ headers, ExceptT.run (IntRange.forIn'.loop (wordRange high)
       (fun index _ => parse_headers_step file base index) accumulator cursor (by simp [wordRange])) =
-      .ok headers ∧ ∀ header ∈ headers, 0 ≤ header.filesz := by
+      .ok headers ∧ ∀ header ∈ headers, predicate header := by
   induction count generalizing cursor accumulator with
   | zero =>
     have absent : ¬ cursor ∈ wordRange high := by
@@ -95,12 +97,10 @@ private theorem parse_header_loop {length : Nat} (file : Vector (BitVec 8) lengt
     rw [IntRange.forIn'.loop]
     by_cases present : cursor ∈ wordRange high
     · rw [dif_pos present]
-      have interval : 0 ≤ cursor ∧ cursor ≤ high := by
-        simpa [wordRange, Membership.mem] using present
-      have headerSize := (parsed_file_fields_are_unsigned file (base + cursor * 56)).2.1
+      have headerSpec := parsed cursor present
       simp only [parse_headers_step, run_parse_bind, run_parse_pure]
       exact ih (cursor + (wordRange high).step) (by simp [wordRange]; omega) _
-        (List.forall_mem_cons.mpr ⟨headerSize, known⟩)
+        (List.forall_mem_cons.mpr ⟨headerSpec, known⟩)
     · rw [dif_neg present]
       exact ⟨accumulator, rfl, known⟩
 
@@ -110,7 +110,9 @@ private theorem parse_headers_return {length : Nat} (file : Vector (BitVec 8) le
   change ∃ headers, ExceptT.run (IntRange.forIn' (wordRange (count - 1)) []
     (fun index _ => parse_headers_step file base index)) = .ok headers ∧ _
   unfold IntRange.forIn'
-  exact parse_header_loop file base (count - 1) (count - 1) _ rfl [] (by simp)
+  exact parse_header_loop file base (count - 1) (count - 1) _ rfl
+    (fun h => 0 ≤ h.filesz) (fun i _ => (parsed_file_fields_are_unsigned file (base + i * 56)).2.1)
+    [] (by simp)
 
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 4000000 in
@@ -309,7 +311,8 @@ theorem elf_program_header_depends_only_on_field_bytes {length₁ length₂ : Na
     readSame 16 8 (by decide) (by decide), readSame 24 8 (by decide) (by decide),
     readSame 32 8 (by decide) (by decide), readSame 40 8 (by decide) (by decide)]
 
-private theorem program_header_loop_eq {length : Nat} (first second : Vector (BitVec 8) length)
+private theorem program_header_loop_eq {length₁ length₂ : Nat}
+    (first : Vector (BitVec 8) length₁) (second : Vector (BitVec 8) length₂)
     (base count : Int)
     (tableBytes : ∀ index, 0 ≤ index → index < count → ∀ byte, 0 ≤ byte → byte < 48 →
       sourceByte first (base + index * 56 + byte) = sourceByte second (base + index * 56 + byte)) :
@@ -348,5 +351,78 @@ theorem validation_depends_only_on_elf_and_program_header_fields {length₁ leng
     ← field 0 4 (by decide), ← field 4 1 (by decide), ← field 5 1 (by decide),
     ← field 16 2 (by decide), ← field 18 2 (by decide), ← field 24 8 (by decide),
     ← field 32 8 (by decide), ← field 54 2 (by decide), ← field 56 2 (by decide), parsed]
+
+private theorem segment_checks_ignore_unused_file_bytes (profile : MemoryProfile)
+    (firstLength secondLength : Int) (headers : List zkvm_phdr)
+    (within : ∀ h ∈ headers, h.offset + h.filesz ≤ firstLength ∧ h.offset + h.filesz ≤ secondLength) :
+    zkvm_check_segments profile firstLength headers = zkvm_check_segments profile secondLength headers := by
+  induction headers with
+  | nil => rfl
+  | cons h hs ih =>
+    obtain ⟨firstEnd, secondEnd⟩ := within h (by simp)
+    have tail := ih (fun h member => within h (List.mem_cons_of_mem _ member))
+    have firstOk : (h.offset + h.filesz >b firstLength) = false := by simpa using firstEnd
+    have secondOk : (h.offset + h.filesz >b secondLength) = false := by simpa using secondEnd
+    simp only [zkvm_check_segments, firstOk, secondOk, Bool.false_eq_true, if_false, tail]
+
+private theorem run_parse_if {ε α : Type} (condition : Prop) [Decidable condition]
+    (yes no : ExceptM ε α) :
+    ExceptT.run (if condition then yes else no) =
+      if condition then ExceptT.run yes else ExceptT.run no := by
+  split <;> rfl
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 4000000 in
+/-- Once both file lengths cover the fixed header, table and every load
+extent, the parser's result is independent of surplus file bytes. -/
+theorem validation_ignores_surplus_file_bytes {length₁ length₂ : Nat}
+    (profile : MemoryProfile) (first : Vector (BitVec 8) length₁) (second : Vector (BitVec 8) length₂)
+    (firstHeader : 64 ≤ length₁) (secondHeader : 64 ≤ length₂)
+    (headerBytes : ElfHeaderBytesMatch first second)
+    (tableBytes : ∀ index, 0 ≤ index → index < zkvm_rd first 56 2 → ∀ byte, 0 ≤ byte → byte < 48 →
+      sourceByte first (zkvm_rd first 32 8 + index * 56 + byte) =
+      sourceByte second (zkvm_rd first 32 8 + index * 56 + byte))
+    (firstTable : zkvm_rd first 32 8 + zkvm_rd first 56 2 * 56 ≤ (length₁ : Int))
+    (secondTable : zkvm_rd first 32 8 + zkvm_rd first 56 2 * 56 ≤ (length₂ : Int))
+    (payloads : ∀ index, 0 ≤ index → index < zkvm_rd first 56 2 →
+      let h := zkvm_parse_phdr first (zkvm_rd first 32 8 + index * 56)
+      h.ptype = 1 → h.offset + h.filesz ≤ (length₁ : Int) ∧ h.offset + h.filesz ≤ (length₂ : Int)) :
+    zkvm_validate profile first = zkvm_validate profile second := by
+  have field (start width : Int) (member : (start, width) ∈ ElfHeaderFieldWindows) :
+      zkvm_rd first start width = zkvm_rd second start width :=
+    elf_read_depends_only_on_field_bytes first second start width (headerBytes _ member)
+  let base := zkvm_rd first 32 8
+  let count := zkvm_rd first 56 2
+  have headerBounds (i : Int) (member : i ∈ wordRange (count - 1)) :
+      let h := zkvm_parse_phdr first (base + i * 56)
+      h.ptype = 1 → h.offset + h.filesz ≤ (length₁ : Int) ∧ h.offset + h.filesz ≤ (length₂ : Int) := by
+    have interval : 0 ≤ i ∧ i ≤ count - 1 := by simpa [wordRange, Membership.mem] using member
+    exact payloads i interval.1 (by change i < count; omega)
+  obtain ⟨headers, parsed, bounds⟩ := parse_header_loop first base (count - 1) (count - 1)
+    _ rfl (fun h => h.ptype = 1 → h.offset + h.filesz ≤ (length₁ : Int) ∧ h.offset + h.filesz ≤ (length₂ : Int))
+    headerBounds [] (by simp)
+  have checks := segment_checks_ignore_unused_file_bytes profile (length₁ : Int) (length₂ : Int)
+    (zkvm_loads headers) (fun h member =>
+      let load := (load_headers_iff h headers).mp member
+      bounds h load.1 load.2)
+  have parsing := program_header_loop_eq first second base count tableBytes
+  have firstHeaderFits : (length₁ <b 64) = false := by simpa using firstHeader
+  have secondHeaderFits : (length₂ <b 64) = false := by simpa using secondHeader
+  have firstTableFits : (base + count * 56 >b (length₁ : Int)) = false := by simpa using firstTable
+  have secondTableFits : (base + count * 56 >b (length₂ : Int)) = false := by simpa using secondTable
+  change ExceptT.run (forIn (wordRange (count - 1)) [] (parse_headers_step first base)) = .ok headers at parsed
+  have parsedSecond : ExceptT.run (forIn (wordRange (count - 1)) [] (parse_headers_step second base)) =
+      .ok headers := by rw [← parsing, parsed]
+  unfold parse_headers_step at parsed parsedSecond
+  simp only [base, count, wordRange] at parsed parsedSecond firstTableFits secondTableFits
+  simp only [zkvm_validate, ExceptM.run, Vector.length, pure_bind, bind_pure,
+    ← field 0 4 (by decide), ← field 4 1 (by decide), ← field 5 1 (by decide),
+    ← field 16 2 (by decide), ← field 18 2 (by decide), ← field 24 8 (by decide),
+    ← field 32 8 (by decide), ← field 54 2 (by decide), ← field 56 2 (by decide),
+    firstHeaderFits, secondHeaderFits, firstTableFits, secondTableFits]
+  cases zkvm_profile_error profile
+  · simp only [Bool.false_or, Bool.or_false, run_parse_if, run_parse_bind,
+      parsed, parsedSecond, checks]
+  · rfl
 
 end ZkvmRef

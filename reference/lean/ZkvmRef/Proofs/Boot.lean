@@ -164,4 +164,31 @@ theorem elf_section_metadata_does_not_change_boot (profile : MemoryProfile) (fir
   exact equal_validated_programs_boot_identically profile first second input gprs image
     firstAccepted secondAccepted loadedBytes
 
+/-- Trailing and section data need not be retained. The fixed header and
+program-header table must fit both files, and each required load byte must
+be present and identical. The file-backed slots then bind identically. -/
+theorem elf_surplus_bytes_do_not_change_boot (profile : MemoryProfile) (first second input : ByteArray)
+    (gprs : Gprs) (image : Image) (firstAccepted : validate profile first = .ok image)
+    (firstHeader : 64 ≤ first.size) (secondHeader : 64 ≤ second.size)
+    (headerBytes : ElfHeaderBytesMatch (byteVector first) (byteVector second))
+    (tableBytes : ∀ index, 0 ≤ index → index < zkvm_rd (byteVector first) 56 2 →
+        ∀ byte, 0 ≤ byte → byte < 48 →
+        sourceByte (byteVector first) (zkvm_rd (byteVector first) 32 8 + index * 56 + byte) =
+        sourceByte (byteVector second) (zkvm_rd (byteVector first) 32 8 + index * 56 + byte))
+    (firstTable : zkvm_rd (byteVector first) 32 8 + zkvm_rd (byteVector first) 56 2 * 56 ≤ (first.size : Int))
+    (secondTable : zkvm_rd (byteVector first) 32 8 + zkvm_rd (byteVector first) 56 2 * 56 ≤ (second.size : Int))
+    (payloads : ∀ index, 0 ≤ index → index < zkvm_rd (byteVector first) 56 2 →
+      let h := zkvm_parse_phdr (byteVector first) (zkvm_rd (byteVector first) 32 8 + index * 56)
+      h.ptype = 1 → h.offset + h.filesz ≤ (first.size : Int) ∧ h.offset + h.filesz ≤ (second.size : Int))
+    (loadedBytes : SegmentFileBytesMatch (byteVector first) (byteVector second) image.elf.phdrs) :
+    boot profile first input gprs = boot profile second input gprs := by
+  have identical := validation_ignores_surplus_file_bytes profile (byteVector first) (byteVector second)
+    firstHeader secondHeader headerBytes tableBytes firstTable secondTable payloads
+  have secondAccepted : validate profile second = .ok image := by
+    unfold validate at firstAccepted ⊢
+    rw [← identical]
+    exact firstAccepted
+  exact equal_validated_programs_boot_identically profile first second input gprs image
+    firstAccepted secondAccepted loadedBytes
+
 end ZkvmRef
