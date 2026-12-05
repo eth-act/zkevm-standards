@@ -84,7 +84,7 @@ def stub_library(path):
                              check=True).stdout.split()
     lines = ["  .section .text", "  .balign 4"]
     for s in symbols:
-        lines += ["", f"  .globl {s}", f"{s}:", "  ebreak"]
+        lines += ["", f"  .weak {s}", f"{s}:", "  ebreak"]
     path.write_text("\n".join(lines) + "\n")
 
 

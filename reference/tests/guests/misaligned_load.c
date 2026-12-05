@@ -3,15 +3,21 @@
 
 #include "zkvm_io.h"
 
-static uint8_t buf[32] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+_Alignas(8) static uint8_t buf[32] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
 
 int main(void) {
-  /* Hide the alignment of `buf` so GCC emits a single misaligned ld/sd instead of
-     splitting the accesses into byte loads and stores. */
-  uint8_t *p = buf;
-  __asm__("" : "+r"(p));
-  uint64_t v = *(volatile uint64_t *)(p + 3);
-  *(volatile uint64_t *)(p + 17) = v;
-  write_output(p + 17, 8);
-  return v == 0x0b0a090807060504ULL ? 0 : 1;
+  /* Actual scalar instructions, not misaligned C lvalues (undefined behavior). */
+  uint64_t aligned, unaligned;
+  __asm__ volatile("ld %0, 0(%2)\n"
+                   "ld %1, 3(%2)\n"
+                   "sd %0, 24(%2)\n"
+                   "sd %1, 17(%2)\n"
+                   : "=&r"(aligned), "=&r"(unaligned) : "r"(buf) : "memory");
+  if (aligned != 0x0807060504030201ULL || unaligned != 0x0b0a090807060504ULL)
+    return 1;
+  /* The two destination spans overlap at byte 24. The unaligned store runs last. */
+  if (buf[16] != 0 || buf[24] != 11 || buf[25] != 2 || buf[31] != 8)
+    return 2;
+  write_output(buf + 17, 8);
+  return 0;
 }

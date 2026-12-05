@@ -1,4 +1,4 @@
-// One step of the zkVM: a host function if the PC is at a bound library symbol, otherwise one
+// One step of the zkVM: a host function at an aligned bound symbol, otherwise one
 // instruction through sail-riscv's try_step. Expressed without modifying sail-riscv.
 
 // The instruction at PC accesses data at a misaligned address. In this build (RV64IM, no A,
@@ -37,6 +37,9 @@ function zkvm_step() -> unit = {
     None() => (),
     Some(_) => assert(false, "zkvm_step: the run has already halted"),
   };
+  // [IAM1][IAM2] A host return or entry into main can set PC without executing
+  // a jump. Let instruction fetch report misalignment before consulting any binding.
+  if PC[1 .. 0] != 0b00 then return zkvm_instruction_step();
   match zkvm_host_at(PC) {
     Some(f) => zkvm_host_call(f),
     None() => zkvm_instruction_step(),
