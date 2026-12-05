@@ -39,5 +39,11 @@ jobs:
       - name: Tests
         run: python3 reference/tests/run.py
 
+      - name: Audit library declarations and native startup
+        working-directory: reference/lean
+        run: |
+          lake build ZkvmRef.Proofs.Startup
+          lake env lean AuditLibrary.lean
+
       - name: Requirement tags
         run: python3 reference/scripts/check-requirements.py
