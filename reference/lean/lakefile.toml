@@ -1,5 +1,5 @@
 name = "zkvm-ref"
-defaultTargets = ["ZkvmRef", "sail-elf-check", "sail-termination-check"]
+defaultTargets = ["ZkvmRef", "sail-elf-check", "sail-termination-check", "crt-trace-check"]
 
 [[require]]
 name = "Lean_RV64D_executable"
@@ -15,3 +15,7 @@ root = "Main.ElfCheck"
 [[lean_exe]]
 name = "sail-termination-check"
 root = "Main.Termination"
+
+[[lean_exe]]
+name = "crt-trace-check"
+root = "Main.CrtTrace"

@@ -32,6 +32,7 @@ BUILD = REF / "build" / "tests"
 BIN = REF / "lean" / ".lake" / "build" / "bin"
 ELF_CHECK = BIN / "sail-elf-check"
 TERMINATION_CHECK = BIN / "sail-termination-check"
+CRT_TRACE_CHECK = BIN / "crt-trace-check"
 PROFILES = ["reference-x", "reference-rx"]
 CC = "riscv64-unknown-elf-gcc"
 CFLAGS = [
@@ -204,6 +205,23 @@ def accepted(name, elf_bytes, outcome, output, profile="reference-x", private_in
                f"got {got_outcome} {got_output!r}")
 
 
+def check_crt_trace(profile):
+    """Observe the linked CRT using the same symbol landmarks after stripping."""
+    elf = BUILD / profile / "constructors.elf"
+    stripped = BUILD / "accept" / profile / "stripped-runtime" / "guest.elf"
+    table = subprocess.check_output(["riscv64-unknown-elf-nm", "-P", str(elf)], text=True)
+    symbols = {name: [int(addr, 16), int(size[0], 16) if size else 0]
+               for name, _, addr, *size in map(str.split, table.splitlines())}
+    symbol_path = elf.with_suffix(".symbols.json")
+    symbol_path.write_text(json.dumps(symbols))
+    r = subprocess.run([str(CRT_TRACE_CHECK), str(profile_path(profile)),
+                        str(elf), str(stripped), str(symbol_path)], capture_output=True, text=True)
+    report(f"{profile}/linked and stripped CRT instruction trace", r.returncode == 0,
+           r.stdout.strip() + r.stderr.strip())
+    if r.returncode == 0:
+        print(r.stdout, end="")
+
+
 def check_slots(profile):
     elf = BUILD / profile / "echo.elf"
     data = elf.read_bytes()
@@ -318,6 +336,7 @@ def main():
             accepted(f"{profile}/{label}", patched(edit, profile), "success", b"len=10;mvkz olleh", profile)
         accepted(f"{profile}/stripped-runtime", patched(clear_sections, profile, "constructors"),
                  "failure:37", b"PABMba", profile, private_input=b"")
+        check_crt_trace(profile)
     # The eight initialized data bytes span a read-only and a read-write
     # PT_LOAD. The address is 4 mod 8, so one misaligned load crosses the seam.
     fixtures = REF / "tests" / "stublib"
