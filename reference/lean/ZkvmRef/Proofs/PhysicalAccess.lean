@@ -1,5 +1,5 @@
 import ZkvmRef.LoaderSpec
-import ZkvmRef.Run
+import ZkvmRef.Proofs.Target
 
 open Sail LeanRV64DExecutable.Functions
 
@@ -334,6 +334,7 @@ budget. The wrapper counts the scalar once, not once per subaccess. -/
 theorem delivered_instruction_trap_is_terminal (s trapped : MState) (pc previous : BitVec 64)
     (recognized : Bool) (fuel : Nat)
     (pcStored : s.regs.get? Register.PC = some pc)
+    (pcAligned : Sail.BitVec.extractLsb pc 1 0 = 0#2)
     (noHost : (zkvm_host_at pc).run s = .ok none s)
     (running : s.regs.get? Register.zkvm_halt = some none)
     (stored : s.regs.get? Register.zkvm_misaligned_accesses = some previous)
@@ -346,20 +347,15 @@ theorem delivered_instruction_trap_is_terminal (s trapped : MState) (pc previous
     (runFinal (fuel + 1) s).1.outcome = .fault := by
   let final : MState :=
     {trapped with regs := trapped.regs.insert Register.zkvm_halt (some (.ZKVM_Fault ()))}
-  have counterWrite :
-      (Sail.writeReg Register.zkvm_misaligned_accesses (BitVec.addInt previous 1)).run s =
-      .ok () {s with regs := s.regs.insert Register.zkvm_misaligned_accesses (BitVec.addInt previous 1)} := rfl
-  have wrapped : (zkvm_instruction_step ()).run s = .ok () final := by
-    cases recognized <;> simp only [Bool.false_eq_true, if_false, if_true] at delivered <;>
-      simp only [zkvm_instruction_step, EStateM.run_bind, recognition, Bool.false_eq_true,
-        if_false, if_true, show (pure () : SailM Unit).run s = .ok () s from rfl,
-        read_register s _ stored, counterWrite, delivered, read_register trapped _ trapPc,
-        beq_self_eq_true, zkvm_halt_with, read_register trapped _ preHalt] <;> rfl
+  have wrapped : (zkvm_instruction_step ()).run s = .ok () final :=
+    instruction_wrapper_halts_on_trap_vector s trapped previous recognized false
+      recognition stored delivered trapPc preHalt
+  have aligned : (Sail.BitVec.extractLsb pc 1 0 != 0#2) = false := by simp [pcAligned]
   have stepped : step s = .ok final := by
     unfold step runM zkvm_step
     simp only [EStateM.run_bind, read_register s _ running,
       show (pure () : SailM Unit).run s = .ok () s from rfl,
-      read_register s _ pcStored, noHost, wrapped]
+      read_register s _ pcStored, aligned, Bool.false_eq_true, if_false, noHost, wrapped]
     rfl
   have before : haltOf s = none := by simp [haltOf, regOr, running]
   have after : haltOf final = some (.ZKVM_Fault ()) := by
@@ -661,122 +657,5 @@ theorem unpaint_pages_exact (ps : List zkvm_pages) (first last page : Int)
       simp only [zkvm_unpaint, decide_eq_true_eq, keepLeft, keepRight, if_pos, covers_page_cons, ih] <;>
       (try split) <;> (try split) <;> (try dsimp only) <;>
       (try simp only [covers_page_cons, ih]) <;> grind
-
-private theorem run_except_bind {ε α β : Type} (action : ExceptM ε α) (next : α → ExceptM ε β) :
-    ExceptT.run (action >>= next) =
-      match ExceptT.run action with
-      | .ok value => ExceptT.run (next value)
-      | .error message => .error message := rfl
-
-private def descending (top : Int) : IntRange := { start := top, stop := 0, step := -1 }
-
-private theorem descending_loop_ok {ε α : Type} (top : Int) (step : Int → α → α)
-    (acc : α) (i : Int) (aligned : (i - (descending top).start) % (descending top).step = 0) :
-    ∃ value, ExceptT.run (IntRange.forIn'.loop (m := ExceptM ε) (descending top)
-      (fun j _ a => pure (.yield (step j a))) acc i aligned) = .ok value := by
-  rw [IntRange.forIn'.loop]
-  split
-  · simp only [pure_bind]
-    exact descending_loop_ok top step (step i acc) (i - 1) (by simp [descending])
-  · exact ⟨acc, rfl⟩
-termination_by (i + 1).toNat
-decreasing_by simp_all [descending, Membership.mem]; omega
-
-private theorem parsed_header_loop_ok {len : Nat} (file : Vector (BitVec 8) len) :
-    ∃ headers, ExceptT.run (m := Id)
-      (forIn (descending (zkvm_rd file 56 2 - 1)) ([] : List zkvm_phdr)
-        (fun i hs => pure (.yield (zkvm_parse_phdr file (zkvm_rd file 32 8 + i * 56) :: hs)))
-        : ExceptM (Sail.Result Image String) (List zkvm_phdr)) = .ok headers := by
-  let step := fun i hs => zkvm_parse_phdr file (zkvm_rd file 32 8 + i * 56) :: hs
-  change ∃ headers, ExceptT.run
-    (IntRange.forIn' (m := ExceptM (Sail.Result Image String))
-      (descending (zkvm_rd file 56 2 - 1)) [] (fun i _ hs => pure (.yield (step i hs)))) =
-    Except.ok headers
-  unfold IntRange.forIn'
-  exact descending_loop_ok _ step [] _ _
-
-/-- The real ELF validator cannot produce a memory map without passing the
-two page-intersection checks on its pre-coalesced layout. -/
-theorem validated_has_checked_layout {len : Nat} (p : MemoryProfile)
-    (file : Vector (BitVec 8) len) (img : Image) (valid : zkvm_validate p file = .Ok img) :
-    ∃ ps, img.regions = zkvm_regions_of (zkvm_sort_pages ps) ∧
-      zkvm_maps_into ps zkvm_null_page = false ∧ zkvm_maps_into ps (zkvm_stack_guard p) = false := by
-  obtain ⟨headers, parsed⟩ := parsed_header_loop_ok file
-  unfold descending at parsed
-  unfold zkvm_validate at valid
-  by_cases magic : ((Vector.length file <b (64 : Nat)) || zkvm_rd file 0 4 != 1179403647) = true
-  · rw [if_pos magic] at valid
-    contradiction
-  rw [if_neg magic] at valid
-  by_cases badClass : (zkvm_rd file 4 1 != 2) = true
-  · rw [if_pos badClass] at valid
-    contradiction
-  rw [if_neg badClass] at valid
-  by_cases endian : (zkvm_rd file 5 1 != 1) = true
-  · rw [if_pos endian] at valid
-    contradiction
-  rw [if_neg endian] at valid
-  by_cases machine : (zkvm_rd file 18 2 != 243) = true
-  · rw [if_pos machine] at valid
-    contradiction
-  rw [if_neg machine] at valid
-  by_cases kind : (zkvm_rd file 16 2 != 2) = true
-  · rw [if_pos kind] at valid
-    contradiction
-  rw [if_neg kind] at valid
-  by_cases table : ((zkvm_rd file 54 2 != 56) ||
-      (zkvm_rd file 32 8 + zkvm_rd file 56 2 * 56 >b (Vector.length file : Int))) = true
-  · rw [if_pos table] at valid
-    contradiction
-  rw [if_neg table] at valid
-  simp only [ExceptM.run, pure_bind, bind_pure, run_except_bind, parsed] at valid
-  generalize hs : zkvm_loads headers = loads at valid
-  cases segmentCheck : zkvm_check_segments p (Vector.length file) loads <;>
-    rw [segmentCheck] at valid <;> try contradiction
-  dsimp only at valid
-  cases overlap : zkvm_first_overlap (zkvm_sorted_nonempty loads) <;>
-    rw [overlap] at valid <;> try contradiction
-  dsimp only at valid
-  by_cases unaligned : ((zkvm_rd file 24 8).emod 4 != 0) = true
-  · rw [if_pos unaligned] at valid
-    contradiction
-  rw [if_neg unaligned] at valid
-  by_cases badEntry : LeanRV64DExecutable.Functions.not
-      (zkvm_entry_in_exec (zkvm_rd file 24 8) loads) = true
-  · rw [if_pos badEntry] at valid
-    contradiction
-  rw [if_neg badEntry] at valid
-  cases fixed : p.boot_addr
-  all_goals rw [fixed] at valid
-  rotate_left
-  rename_i address
-  dsimp only at valid
-  by_cases different : (zkvm_rd file 24 8 != Sail.BitVec.toNatInt address) = true
-  · rw [if_pos different] at valid
-    contradiction
-  rw [if_neg different] at valid
-  simp only [pure_bind] at valid
-  all_goals
-    try dsimp only at valid
-    generalize paint : zkvm_paint_segments
-      (zkvm_paint
-        (zkvm_paint_all (zkvm_paint [] (Sail.BitVec.toNatInt p.input.base)
-          (Sail.BitVec.toNatInt p.input.size) .ZKVM_PERM_R .ZKVM_PAINT_INPUT) p.memory)
-        (Sail.BitVec.toNatInt p.stack.base) (Sail.BitVec.toNatInt p.stack.size)
-        .ZKVM_PERM_RW .ZKVM_PAINT_STACK) loads = layout at valid
-    cases layout with
-    | Err msg => contradiction
-    | Ok pages =>
-      simp only [pure_bind] at valid
-      by_cases null : zkvm_maps_into pages zkvm_null_page = true
-      · rw [if_pos null] at valid
-        contradiction
-      rw [if_neg null] at valid
-      by_cases stack : zkvm_maps_into pages (zkvm_stack_guard p) = true
-      · rw [if_pos stack] at valid
-        contradiction
-      rw [if_neg stack] at valid
-      cases valid
-      exact ⟨pages, rfl, by simpa using null, by simpa using stack⟩
 
 end ZkvmRef

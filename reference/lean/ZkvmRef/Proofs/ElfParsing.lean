@@ -461,11 +461,14 @@ private def elfProfilePages (p : MemoryProfile) : List zkvm_pages :=
     (Sail.BitVec.toNatInt p.stack.base) (Sail.BitVec.toNatInt p.stack.size)
     .ZKVM_PERM_RW .ZKVM_PAINT_STACK
 
-/-- Lay out the independently admitted loads using the native profile's loadable pages. -/
+/-- Lay out the independently admitted loads and reject any mapping into the guards. -/
 def elfLayoutRegions (p : MemoryProfile) (loads : List zkvm_phdr) :
     Sail.Result (List zkvm_region) String :=
   match zkvm_paint_segments (elfProfilePages p) (zkvm_sorted_nonempty loads) with
-  | .Ok pages => .Ok (zkvm_regions_of (zkvm_sort_pages pages))
+  | .Ok pages =>
+    if zkvm_maps_into pages zkvm_null_page then .Err "null page is mapped"
+    else if zkvm_maps_into pages (zkvm_stack_guard p) then .Err "stack guard page is mapped"
+    else .Ok (zkvm_regions_of (zkvm_sort_pages pages))
   | .Err message => .Err message
 
 set_option maxRecDepth 8192 in
@@ -576,11 +579,20 @@ private theorem validated_elf_shape {len : Nat} (p : MemoryProfile) (file : Vect
           all_goals
             cases paint : zkvm_paint_segments (elfProfilePages p) (zkvm_sorted_nonempty loads) with
             | Ok pages =>
-              have mapped : elfLayoutRegions p loads = .Ok (zkvm_regions_of (zkvm_sort_pages pages)) :=
-                by simp [elfLayoutRegions, paint]
-              unfold elfProfilePages at paint
-              rw [paint]
-              exact ⟨accept boot, rfl, rfl, mapped⟩
+              have painted := paint
+              unfold elfProfilePages at painted
+              rw [painted]
+              simp only [pure_bind]
+              by_cases null : zkvm_maps_into pages zkvm_null_page = true
+              · simp only [null, if_true]
+                intro ⟨_, regions, mapped⟩
+                simp [elfLayoutRegions, paint, null] at mapped
+              by_cases stack : zkvm_maps_into pages (zkvm_stack_guard p) = true
+              · simp only [if_neg null, stack, if_true]
+                intro ⟨_, regions, mapped⟩
+                simp [elfLayoutRegions, paint, null, stack] at mapped
+              simp only [if_neg null, if_neg stack]
+              exact ⟨accept boot, rfl, rfl, by simp [elfLayoutRegions, paint, null, stack]⟩
             | Err diagnostic =>
               have rejected : elfLayoutRegions p loads = .Err diagnostic := by simp [elfLayoutRegions, paint]
               unfold elfProfilePages at paint
@@ -616,6 +628,33 @@ theorem validated_elf_fields {len : Nat} (p : MemoryProfile) (file : Vector (Bit
   have shape := validated_elf_shape p file (validated_profile_bounds p file img valid)
   rw [valid] at shape
   exact ⟨shape.1, shape.2.1, shape.2.2.1⟩
+
+/-- The real ELF validator cannot produce a memory map without passing the
+two page-intersection checks on its pre-coalesced layout. -/
+theorem validated_has_checked_layout {len : Nat} (p : MemoryProfile)
+    (file : Vector (BitVec 8) len) (img : Image) (valid : zkvm_validate p file = .Ok img) :
+    ∃ ps, img.regions = zkvm_regions_of (zkvm_sort_pages ps) ∧
+      zkvm_maps_into ps zkvm_null_page = false ∧ zkvm_maps_into ps (zkvm_stack_guard p) = false := by
+  have shape := validated_elf_shape p file (validated_profile_bounds p file img valid)
+  rw [valid] at shape
+  have mapped := shape.2.2.2
+  unfold elfLayoutRegions at mapped
+  cases paint : zkvm_paint_segments (elfProfilePages p) (zkvm_sorted_nonempty (elfLoadHeaders file)) with
+  | Err message =>
+    rw [paint] at mapped
+    contradiction
+  | Ok pages =>
+    rw [paint] at mapped
+    dsimp only at mapped
+    by_cases null : zkvm_maps_into pages zkvm_null_page = true
+    · rw [if_pos null] at mapped
+      contradiction
+    rw [if_neg null] at mapped
+    by_cases stack : zkvm_maps_into pages (zkvm_stack_guard p) = true
+    · rw [if_pos stack] at mapped
+      contradiction
+    rw [if_neg stack] at mapped
+    exact ⟨pages, (Sail.Result.Ok.inj mapped).symm, by simpa using null, by simpa using stack⟩
 
 /-- In a validated image, the program-header list's `PT_LOAD` entries are the
 independently decoded load headers. -/
