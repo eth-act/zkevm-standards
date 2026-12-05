@@ -103,9 +103,10 @@ def build():
             link(src, ld, [stubs], out / f"{src.stem}.elf")
 
 
-def run_lean(profile, elf, workdir, canary=False):
+def run_lean(profile, elf, workdir, canary=False, *, fuel=None):
     r = subprocess.run([str(ZKVM_RUN), *(["--canary"] if canary else []), str(profile_path(profile)),
-                        str(elf), str(workdir / "input.bin")], capture_output=True, text=True)
+                        str(elf), str(workdir / "input.bin"), *([] if fuel is None else [str(fuel)])],
+                       capture_output=True, text=True)
     m = re.fullmatch(r"outcome=(.*) output=([0-9a-f]*) misaligned=(\d+)", r.stdout.strip())
     if r.returncode != 0 or not m:
         return f"error:{r.returncode}:{r.stdout.strip()}{r.stderr.strip()}", b"", None
@@ -210,7 +211,7 @@ def rejection(name, elf_bytes, message, profile="reference-x"):
     report(f"reject {name} -> {want}", ok, f"exit {r.returncode} printed {r.stdout.strip()!r}{r.stderr.strip()!r}")
 
 
-def accepted(name, elf_bytes, outcome, output, profile="reference-x"):
+def accepted(name, elf_bytes, outcome, output, profile="reference-x", *, fuel=None):
     """A patched ELF the loader must accept, with its expected observation."""
     workdir = BUILD / "accept" / name
     shutil.rmtree(workdir, ignore_errors=True)
@@ -218,7 +219,7 @@ def accepted(name, elf_bytes, outcome, output, profile="reference-x"):
     elf = workdir / "guest.elf"
     elf.write_bytes(elf_bytes)
     (workdir / "input.bin").write_bytes(ECHO_INPUT)
-    got_outcome, got_output, _ = run_lean(profile, elf, workdir)
+    got_outcome, got_output, _ = run_lean(profile, elf, workdir, fuel=fuel)
     report(f"accept {name} -> {outcome} {output!r}", (got_outcome, got_output) == (outcome, output),
            f"got {got_outcome} {got_output!r}")
 
@@ -280,6 +281,67 @@ def address_space_endpoints():
     check("address-space profile range overrun", invalid, elf, 2, "REJECT invalid profile address bounds")
 
 
+def check_admission(name, data, expected, profile):
+    directory = BUILD / "admission"
+    directory.mkdir(parents=True, exist_ok=True)
+    elf = directory / f"{profile}-{name}.elf"
+    elf.write_bytes(data)
+    result = subprocess.run([str(ZKVM_RUN), "--validate", str(profile_path(profile)), str(elf)],
+                            capture_output=True, text=True)
+    status = 0 if expected == "OK" else 2
+    report(f"admission {profile}/{name} -> {expected}",
+           result.returncode == status and result.stdout.strip() == expected,
+           f"exit {result.returncode} printed {result.stdout.strip()!r}{result.stderr.strip()!r}")
+
+
+def elf_image_cases():
+    for profile in PROFILES:
+        original = (BUILD / profile / "echo.elf").read_bytes()
+        loads = phdr_offsets(original)
+        phoff, = struct.unpack_from("<Q", original, 32)
+        phnum, = struct.unpack_from("<H", original, 56)
+        table_end = phoff + phnum * 56
+        last_payload_end, last_vaddr = max(
+            (struct.unpack_from("<Q", original, offset + 8)[0] +
+             struct.unpack_from("<Q", original, offset + 32)[0],
+             struct.unpack_from("<Q", original, offset + 16)[0])
+            for offset in loads)
+        payload_end = max(table_end, last_payload_end)
+
+        # Native host dispatch needs the symbol table. These are admission tests only.
+        stripped = bytearray(original[:payload_end])
+        struct.pack_into("<Q", stripped, 40, 0)  # e_shoff
+        struct.pack_into("<HHH", stripped, 58, 0, 0, 0)  # e_shentsize, e_shnum, e_shstrndx
+        check_admission("stripped-to-payload", stripped, "OK", profile)
+        check_admission("stripped-with-unmapped-tail", stripped + b"\x8a\x00\xff", "OK", profile)
+        check_admission("truncated-table", stripped[:table_end - 1],
+                        "REJECT program headers outside the file", profile)
+        check_admission("truncated-payload", stripped[:last_payload_end - 1],
+                        f"REJECT segment {last_vaddr:#x}: file data outside the file", profile)
+
+        # Reverse only PT_LOAD records; the section-backed host bindings stay intact.
+        swapped = bytearray(original)
+        for dst, src in zip(loads, reversed(loads)):
+            swapped[dst:dst + 56] = original[src:src + 56]
+        accepted(f"{profile}-permuted-loads", swapped, "success", b"len=10;mvkz olleh", profile)
+
+
+def same_page_order():
+    # Byte-disjoint loads with different permissions cannot share a mapped page
+    # under the native layout, regardless of program-header order.
+    base = 0x80000000
+    header = struct.pack("<16sHHIQQQIHHHHHH", b"\x7fELF\x02\x01\x01",
+                         2, 243, 1, base + 4, 64, 0, 0, 64, 56, 2, 0, 0, 0)
+    phdr = "<IIQQQQQQ"
+    payload = len(header) + 2 * struct.calcsize(phdr)
+    data = struct.pack(phdr, 1, 4, payload, base, base, 4, 4, 4)
+    text = struct.pack(phdr, 1, 1, payload + 4, base + 4, base + 4, 4, 4, 4)
+    words = struct.pack("<II", 0x10203040, 0x0000006f)  # data; jal x0, 0
+    message = "page 0x80000000 shared by segments with different permissions"
+    rejection("same-page-text-first", header + text + data + words, message)
+    rejection("same-page-data-first", header + data + text + words, message)
+
+
 def main():
     build()
 
@@ -311,6 +373,8 @@ def main():
               "segment page 0x40000000 outside memory")
     address_space_endpoints()
     exec_decodes("reference-x", BUILD / "reference-x" / "echo.elf")
+    elf_image_cases()
+    same_page_order()
 
     passed = sum(results)
     failed = len(results) - passed
