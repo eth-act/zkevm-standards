@@ -1,4 +1,4 @@
-import ZkvmRef.Run
+import ZkvmRef.Proofs.Target
 
 open Sail LeanRV64DExecutable.Functions
 
@@ -223,5 +223,61 @@ theorem native_rw_region_scalar_permissions (r : zkvm_region)
       (zkvm_pma_region r).attributes.executable = false ∧
       (zkvm_pma_region r).attributes.misaligned_exceptions.load_store = none := by
   simp [zkvm_pma_region, rw] <;> rfl
+
+/-- Build the control-flow boundary from an aligned instruction's checked
+halfword reads and the native register controls. The probe is independently a
+four-byte read; the two halfword checks do not imply this access succeeds. -/
+theorem native_target_boundary_of_checked_halfwords (s : MState) (c : NativeTarget)
+    (pc previous misaValue mipValue status : BitVec 64) (signal : BitVec 1) (lo hi : BitVec 16)
+    (machine : s.regs.get? Register.cur_privilege = some .Machine)
+    (active : s.regs.get? Register.hart_state = some (.HART_ACTIVE ()))
+    (running : s.regs.get? Register.zkvm_halt = some none)
+    (count : s.regs.get? Register.zkvm_misaligned_accesses = some previous)
+    (pcStored : s.regs.get? Register.PC = some pc)
+    (bitZero : BitVec.access pc 0 = 0#1) (bitOne : BitVec.access pc 1 = 0#1)
+    (unbound : (zkvm_host_at pc).run s = .ok none s)
+    (landing : s.regs.get? Register.elp = some (landing_pad_bits_backwards .NO_LP_EXPECTED))
+    (misaStored : s.regs.get? Register.misa = some misaValue)
+    (mipStored : s.regs.get? Register.mip = some mipValue)
+    (mieStored : s.regs.get? Register.mie = some 0#64)
+    (delegation : s.regs.get? Register.mideleg = some 0#64)
+    (statusStored : s.regs.get? Register.mstatus = some status)
+    (signalStored : s.regs.get? Register.sig_meip = some signal)
+    (inhibit : s.regs.get? Register.mcountinhibit = some 0#32)
+    (config : s.regs.get? Register.minstretcfg = some 0#64)
+    (base : Sail.BitVec.extractLsb lo 1 0 = 3#2)
+    (firstHalf : let pre := preparedTargetStep s true
+      (fetch_bytes pc pc 2).run pre = .ok (.FetchBytes_Success lo) pre)
+    (secondHalf : let pre := preparedTargetStep s true
+      (fetch_bytes pc (BitVec.addInt pc 2) 2).run pre = .ok (.FetchBytes_Success hi) pre)
+    (probe : (vmem_read_addr (.Virtaddr pc) 4 (.InstructionFetch ()) false false false).run s =
+      .ok (.Ok (hi ++ lo)) s)
+    (probeDecode : (ext_decode (hi ++ lo)).run s = .ok c.instruction s)
+    (decode : let pre := preparedTargetStep s true
+      (ext_decode (hi ++ lo)).run pre = .ok c.instruction pre) :
+    NativeTargetBoundary s c pc previous true (hi ++ lo) := by
+  have frame {r : Register} {v : RegisterType r} (different : Register.minstret_increment ≠ r)
+      (stored : s.regs.get? r = some v) : (preparedTargetStep s true).regs.get? r = some v := by
+    change (putResetReg s Register.minstret_increment true).regs.get? r = _
+    simpa [putResetReg, Std.ExtDHashMap.get?_insert, different] using stored
+  have aligned : Sail.BitVec.extractLsb pc 1 0 = 0#2 := by
+    have low0 := congrArg (fun x : BitVec 1 => x.getLsbD 0) bitZero
+    have low1 := congrArg (fun x : BitVec 1 => x.getLsbD 0) bitOne
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    have index : i = 0 ∨ i = 1 := by omega
+    rcases index with rfl | rfl
+    · simpa [Sail.BitVec.extractLsb, BitVec.extractLsb, BitVec.access] using low0
+    · simpa [Sail.BitVec.extractLsb, BitVec.extractLsb, BitVec.access] using low1
+  exact {
+    machine, active, running, count, pcStored, aligned, unbound, landing, probe, probeDecode, decode
+    permission := native_machine_retirement_enabled s inhibit config
+    noInterrupt := native_machine_no_pending_interrupt _ _ _ _ _
+      (frame (by decide) misaStored) (frame (by decide) mipStored)
+      (frame (by decide) mieStored) (frame (by decide) delegation)
+      (frame (by decide) statusStored) (frame (by decide) signalStored)
+    fetch := native_word_fetch_from_halfwords _ pc _ lo hi
+      (frame (by decide) pcStored) (frame (by decide) misaStored) bitZero bitOne base firstHalf secondHalf
+  }
 
 end ZkvmRef
