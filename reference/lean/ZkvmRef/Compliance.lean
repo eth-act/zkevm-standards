@@ -1,8 +1,8 @@
 /-
-Statements of compliance with the merged zkvm-standards, relative to the reference machine:
-what a zkVM (`Compliant` and its parts) and a vendor static library (`StaticLibraryConforms`,
-`ImplementsHost`) must satisfy. Definitions only; nothing here is proved. Statements about the
-reference loader itself are in ZkvmRef/LoaderSpec.lean.
+Component predicates relative to the Sail machine, not a platform-wide compliance claim.
+Accepted-proof conclusions assume the corresponding vendor soundness predicate.
+Boot and progress results carry their stated premises. Independent loader statements
+are in ZkvmRef/LoaderSpec.lean.
 -/
 import ZkvmRef.Loader
 import ZkvmRef.Machine
@@ -13,13 +13,28 @@ open LeanRV64DExecutable.Functions
 
 namespace ZkvmRef
 
-/-- The reference machine loads `elf` under `p`, runs it on `input`, and halts with `o`,
-whatever the initial values of `x1`…`x31`, which the standards leave unspecified: a program
-whose observation depends on them halts with no particular `o`, and the statements below make no
-claim about it. Runs that reach an accelerator end in `unspecified`, which is not terminal, so
-the statements make no claim about them either. -/
+/-- The actual reference boots from these initial registers and reaches a guest
+terminal observation with some finite fuel. -/
+def HaltsFrom (p : MemoryProfile) (elf input : ByteArray) (gprs : Gprs)
+    (o : Observation) : Prop :=
+  ∃ s n, boot p elf input gprs = .ok s ∧ run n s = o ∧ Terminal o.outcome
+
+/-- All admitted initial integer register states yield the same observation on
+this particular input. Claims about a bound private input use `HaltsFrom`. -/
 def Halts (p : MemoryProfile) (elf input : ByteArray) (o : Observation) : Prop :=
-  ∀ gprs, ∃ s n, boot p elf input gprs = .ok s ∧ run n s = o ∧ Terminal o.outcome
+  ∀ gprs, HaltsFrom p elf input gprs o
+
+/-- The executable loader accepts this exact profile and ELF. -/
+def GuestLoads (p : MemoryProfile) (elf : ByteArray) : Prop :=
+  (validate p elf).isOk
+
+/-- Every running prefix of an admitted boot can step without model error.
+Guest faults can appear as terminal states. -/
+def NeverStuck (p : MemoryProfile) (elf : ByteArray)
+    (admitted : ByteArray → Gprs → Prop) : Prop :=
+  ∀ input gprs, admitted input gprs →
+    ∃ s, boot p elf input gprs = .ok s ∧
+      ∀ n t, stepN n s = some t → haltOf t = none → ∃ next, step t = .ok next
 
 /-- The reference loader rejects `elf` under `p`. -/
 def Rejects (p : MemoryProfile) (elf : ByteArray) : Prop :=
@@ -27,7 +42,9 @@ def Rejects (p : MemoryProfile) (elf : ByteArray) : Prop :=
 
 /-- An abstract zkVM: setup (loading), execution, and two kinds of verifiers.
 `verify1` checks proofs of successful runs with a given output; `verify2` checks proofs of
-runs with a given output and exit code. `failureCode d` is the code the zkVM reports when
+runs with a given output and exit code. Vendors must implement at least one API [TER6];
+both fields let us state each alternative's proof obligations, not show that a vendor meets them.
+`failureCode d` is the code the zkVM reports when
 `main` returns `d ≠ 0`: the termination standard mandates only the distinction between zero
 and non-zero, and "the range of error codes a zkVM preserves is vendor-defined". -/
 structure ZkVM where
@@ -57,15 +74,17 @@ def CodeMatches (z : ZkVM) : UInt32 → Outcome → Prop
   | c, .fault => c ≠ 0
   | _, _ => False
 
-/-- A vendor observation agrees with the reference one: same output, same outcome as the zkVM
-reports it (`ZkVM.reported`), except that a reference `fault` may be reported as any non-zero
-vendor failure code. -/
+/-- Compare public output on successful execution, following the proposed
+clarification in standards issue #57. Preserve the code matching rule for a
+reported failure and allow a nonzero vendor mapping of a reference fault.
+The verification relations below still bind their explicit output argument. -/
 def ObsMatches (z : ZkVM) (vendor reference : Observation) : Prop :=
-  vendor.output = reference.output ∧
+  (reference.outcome = .success → vendor.output = reference.output) ∧
     (vendor.outcome = z.reported reference.outcome ∨
       (reference.outcome = .fault ∧ ∃ c, c ≠ 0 ∧ vendor.outcome = .failure c))
 
-/-- The zkVM accepts exactly the ELFs the reference loader accepts. -/
+/-- Model agreement only: the zkVM accepts exactly the ELFs this Sail loader accepts.
+This predicate does not establish that either implementation meets the written standard. -/
 def LoaderConforms (z : ZkVM) (p : MemoryProfile) : Prop :=
   ∀ elf, z.setup elf = none ↔ Rejects p elf
 
@@ -93,56 +112,24 @@ def Type1Complete (z : ZkVM) (p : MemoryProfile) : Prop :=
   ∀ elf prog input out, z.setup elf = some prog → Halts p elf input ⟨.success, out⟩ →
     ∃ π, z.verify1 prog out π = true
 
-/-- A compliant zkVM reports failures with non-zero codes, conforms in loading and execution,
-and is sound for one proof type. [TER6] -/
-def Compliant (z : ZkVM) (p : MemoryProfile) : Prop :=
-  FailureCodesNonZero z ∧ LoaderConforms z p ∧ ExecutionConforms z p ∧
-    (Type1Sound z p ∨ Type2Sound z p)
-
 -- Static library
 
 /-- A linked guest carries a conforming static library and linker script: all required
 symbols are defined and the ELF entry point is `_start`. [LIB2][LIB3][LIB4][LIB5][LIB15] -/
-def StaticLibraryConforms (elf : zkvm_elf) : Prop :=
-  (∀ n ∈ requiredExports ++ linkerScriptSymbols, Exports elf n) ∧
-    zkvm_symbol_value elf.symbols (zkvm_library_symbol zkvm_library .ZKVM_START) =
-      some (BitVec.ofInt 64 elf.entry)
+def StaticLibraryConforms (artifact : LinkedArtifact) : Prop :=
+  (∀ n ∈ requiredExports ++ linkerScriptSymbols, Exports artifact n) ∧
+    ("_start", BitVec.ofInt 64 artifact.entry) ∈ artifact.symbols
 
-/-- The sign of the C `int` returned in `a0`, independently of the upper register bits. -/
-def cIntSign (a0 : BitVec 64) : Ordering :=
-  compare (a0.truncate 32).toInt 0
-
-/-- `memcpy` has no C behavior to refine when the argument intervals share a byte.
-The endpoints are mathematical; zero-length intervals contain no bytes. -/
-def MemoryCallDefined (f : zkvm_library_fn) (s : MState) : Prop :=
-  match f.kind with
-  | .ZKVM_MEMCPY =>
-    let dest := (xreg s 10).toNat
-    let src := (xreg s 11).toNat
-    let n := (xreg s 12).toNat
-    ¬ ∃ a, InRange dest n a ∧ InRange src n a
-  | _ => True
-
-/-- A pointer return must match exactly; `memcmp` specifies only its C `int` sign. -/
-def HostReturnMatches (f : zkvm_library_fn) (actual reference : BitVec 64) : Prop :=
-  match f.kind with
-  | .ZKVM_MEMCMP => cIntSign actual = cIntSign reference
-  | _ => actual = reference
-
-/-- The library code at `entry` implements host function `f`: for a defined call, running
-the code natively returns to `ra` with matching callee-saved registers, result, public output
-and memory outside the stack reserve, and faults whenever the host function faults.
-
-Meaningful for functions that return to `ra` and are implementable in RV64IM: the memory
-operations. The I/O functions additionally need a vendor I/O mechanism, which this machine does
-not have. Not for `_start` (it does not return) or accelerators (unspecified semantics). [MEM3] -/
-def ImplementsHost (f : zkvm_library_fn) (entry : Nat) : Prop :=
-  ∀ s s', AtEntry s entry → MemoryCallDefined f s → runM (zkvm_host_call f) s = .ok ((), s') →
-    (haltOf s' = none →
-      ∃ t, CallReturns (native s) t ∧ CalleeSaved s t ∧ HostReturnMatches f (xreg t 10) (xreg s' 10) ∧
-        outputRev t = outputRev s' ∧
-        ∀ x, ¬ InRange ((xreg s 2).toNat - stackReserve) stackReserve x →
-          t.mem.get? x = s'.mem.get? x) ∧
-    (haltOf s' = some (.ZKVM_Fault ()) → ∃ n, (run n (native s)).outcome = .fault)
+/-- The linked vendor memory operation returns on every defined call with the
+reference's result and observable frame. The permitted scratch region comes
+from this implementation's declaration. [MEM3] -/
+def ImplementsHost (artifact : LinkedArtifact) (f : zkvm_library_fn) (entry scratch : Nat) : Prop :=
+  (f.symbol, BitVec.ofNat 64 entry) ∈ artifact.symbols ∧
+  ∀ s, AtEntry s entry scratch → DefinedMemCall f s scratch →
+    ∃ reference vendor, runM (zkvm_host_call f) s = .ok ((), reference) ∧ haltOf reference = none ∧
+      CallReturns (native s) vendor ∧ CalleeSaved s vendor ∧
+      MemReturnMatches f (xreg vendor 10) (xreg reference 10) ∧ outputRev vendor = outputRev reference ∧
+      ∀ x, ¬ InRange ((xreg s 2).toNat - scratch) scratch x →
+        vendor.mem.get? x = reference.mem.get? x
 
 end ZkvmRef

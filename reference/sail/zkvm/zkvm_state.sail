@@ -12,37 +12,31 @@ struct zkvm_range = {
   size : xlenbits,
 }
 
-// The exclusive limit is mathematical: even on RV64 it can be 2^64.
-struct zkvm_address_space = {
-  base  : xlenbits,
-  limit : int,
-}
-
 // Permission of executable segments the zkVM accepts: execute-only or read+execute.
 enum zkvm_exec_perm = { ZKVM_EXEC_X, ZKVM_EXEC_RX }
 
 // [LAY1] the memory layout the vendor's linker script describes
 struct zkvm_memory_profile = {
   exec_perm     : zkvm_exec_perm,
-  address_space : zkvm_address_space,   // every segment lies in it
+  address_space : zkvm_range,           // every segment lies in it
   boot_addr     : option(xlenbits),     // fixed entry address, if the zkVM has one
   input         : zkvm_range,           // read-only; holds the private input from its base
   memory        : list(zkvm_range),     // regions where loadable segments may be placed; every
-                                        // page is read-write until a segment paints it
+                                        // byte is read-write except reservations and loaded segments
   stack         : zkvm_range,           // read-write; _start sets sp to its top
 }
 
 // Empty until zkvm_install writes the zkVM's profile.
 register zkvm_profile : zkvm_memory_profile = struct {
   exec_perm = ZKVM_EXEC_X,
-  address_space = struct { base = zeros(), limit = 0 },
+  address_space = struct { base = zeros(), size = zeros() },
   boot_addr = None(),
   input = struct { base = zeros(), size = zeros() },
   memory = [||],
   stack = struct { base = zeros(), size = zeros() },
 }
 
-// Granularity of memory permissions.
+// Minimum size of the guard regions.
 let zkvm_page_size : xlenbits = zero_extend(0x1000)
 
 // [GUA1]
@@ -62,7 +56,6 @@ union zkvm_outcome = {
   ZKVM_Success     : unit,      // main returned 0
   ZKVM_Failure     : bits(32),  // main returned this non-zero error code
   ZKVM_Fault       : unit,      // abnormal termination: a trap or a faulting host call
-  ZKVM_Unspecified : string,    // the guest called this accelerator, whose semantics are not given
 }
 
 // Set once the run has halted; halting again or stepping afterwards is an assertion failure.

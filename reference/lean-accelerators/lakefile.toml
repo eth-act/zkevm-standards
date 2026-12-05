@@ -1,0 +1,5 @@
+name = "zkvm-accelerators"
+defaultTargets = ["ZkvmAccelerators"]
+
+[[lean_lib]]
+name = "ZkvmAccelerators"

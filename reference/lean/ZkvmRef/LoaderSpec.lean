@@ -47,4 +47,44 @@ def LoaderCorrect (p : MemoryProfile) : Prop :=
     SegmentsLoaded bytes img s ∧ PcAtEntry img s ∧ GuardsUnmapped p s ∧ WXRespected s ∧
       ExecMatchesProfile p s
 
+/-- File bytes are extended with zero outside the supplied vector. -/
+def sourceByte {length : Nat} (file : Vector (BitVec 8) length) (offset : Int) : BitVec 8 :=
+  if 0 ≤ offset ∧ offset < length then file[offset.toNat]! else 0
+
+/-- Pure memory updates for the loader stream, using the architectural address width. -/
+abbrev ByteMemory := Std.ExtHashMap Nat (BitVec 8)
+
+def writeAtOffset {length : Nat} (file : Vector (BitVec 8) length) (offset : Int)
+    (addressAndMemory : BitVec 64 × ByteMemory) (i : Nat) : BitVec 64 × ByteMemory :=
+  let (address, mem) := addressAndMemory
+  (Sail.BitVec.addInt address 1, mem.insert address.toNat (sourceByte file (offset + i)))
+
+/-- The file slice precedes the zero tail for every loadable header. -/
+def segmentFileWrites {length : Nat} (file : Vector (BitVec 8) length)
+    (previous : ByteMemory) (segment : zkvm_phdr) : ByteMemory :=
+  if segment.ptype = 1 then
+    let withFile := List.foldl (writeAtOffset file segment.offset)
+      (to_bits_truncate segment.vaddr, previous) (List.range' 0 segment.filesz.toNat)
+    let withBss := List.foldl (writeAtOffset file length)
+      (to_bits_truncate (segment.vaddr + segment.filesz), withFile.2)
+      (List.range' 0 (segment.memsz - segment.filesz).toNat)
+    withBss.2
+  else previous
+
+def ElfHeaderFieldWindows : List (Int × Int) :=
+  [(0, 4), (4, 1), (5, 1), (16, 2), (18, 2), (24, 8), (32, 8), (54, 2), (56, 2)]
+
+/-- ELF64 header fields that affect this loader's validation. Section
+metadata, flags, and padding are outside these ranges. -/
+def ElfHeaderBytesMatch {length₁ length₂ : Nat}
+    (first : Vector (BitVec 8) length₁) (second : Vector (BitVec 8) length₂) : Prop :=
+  ∀ window ∈ ElfHeaderFieldWindows, ∀ i, 0 ≤ i → i < window.2 →
+    sourceByte first (window.1 + i) = sourceByte second (window.1 + i)
+
+/-- Loaded file bytes agree at every offset the program segments contribute. -/
+def SegmentFileBytesMatch {length₁ length₂ : Nat}
+    (first : Vector (BitVec 8) length₁) (second : Vector (BitVec 8) length₂) (headers : List zkvm_phdr) : Prop :=
+  ∀ header ∈ headers, header.ptype = 1 → ∀ index, 0 ≤ index → index < header.filesz →
+    sourceByte first (header.offset + index) = sourceByte second (header.offset + index)
+
 end ZkvmRef
