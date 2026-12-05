@@ -32,3 +32,10 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.memcpy_exact
 #audit_proof ZkvmRef.memmove_exact
 #audit_proof ZkvmRef.memcmp_exact
+#audit_proof ZkvmRef.read_input_writes_disjoint_cells
+#audit_proof ZkvmRef.write_output_appends_exactly
+#audit_proof ZkvmRef.write_output_empty_only_returns
+#audit_proof ZkvmRef.write_output_twice_appends_in_order
+#audit_proof ZkvmRef.io_result_object_cells_separate
+#audit_proof ZkvmRef.read_input_twice_preserves_first
+#audit_proof ZkvmRef.provide_input_records_fitting_size
