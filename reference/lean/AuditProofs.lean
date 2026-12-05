@@ -20,3 +20,15 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.run_terminal_unique
 #audit_proof ZkvmRef.not_terminal_out_of_fuel
 #audit_proof ZkvmRef.not_terminal_stuck
+#audit_proof ZkvmRef.memory_return_updates_pc_only
+#audit_proof ZkvmRef.memcpy_empty_only_returns
+#audit_proof ZkvmRef.memmove_empty_only_returns
+#audit_proof ZkvmRef.memset_empty_only_returns
+#audit_proof ZkvmRef.memcmp_empty_sets_zero_return
+#audit_proof ZkvmRef.memmove_forward_source_fresh
+#audit_proof ZkvmRef.memmove_backward_source_fresh
+#audit_proof ZkvmRef.memmove_forward_choice
+#audit_proof ZkvmRef.memset_exact
+#audit_proof ZkvmRef.memcpy_exact
+#audit_proof ZkvmRef.memmove_exact
+#audit_proof ZkvmRef.memcmp_exact
