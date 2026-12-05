@@ -98,9 +98,12 @@ def build():
             link(src, ld, [stubs], out / f"{src.stem}.elf")
 
 
-def run_lean(profile, elf, workdir, canary=False):
-    r = subprocess.run([str(ZKVM_RUN), *(["--canary"] if canary else []), str(profile_path(profile)),
-                        str(elf), str(workdir / "input.bin")], capture_output=True, text=True)
+def run_lean(profile, elf, workdir, canary=False, *, fuel=None):
+    args = [str(ZKVM_RUN), *(["--canary"] if canary else []), str(profile_path(profile)),
+            str(elf), str(workdir / "input.bin")]
+    if fuel is not None:
+        args.append(str(fuel))
+    r = subprocess.run(args, capture_output=True, text=True)
     m = re.fullmatch(r"outcome=(.*) output=([0-9a-f]*) misaligned=(\d+)", r.stdout.strip())
     if r.returncode != 0 or not m:
         return f"error:{r.returncode}:{r.stdout.strip()}{r.stderr.strip()}", b"", None
@@ -160,12 +163,38 @@ def case(guest, profile):
            "; ".join(problems) + f" (expected {outcome} {output!r})")
 
 
+def run_boundaries():
+    """Witness terminal stability and the two non-terminal results in the run proofs."""
+    profile = "reference-x"
+    artifacts = BUILD / profile
+    workdir = BUILD / "runs" / "run-boundaries"
+    workdir.mkdir(parents=True, exist_ok=True)
+    (workdir / "input.bin").write_bytes(b"")
+    unwritten = workdir / "unwritten-stack.elf"
+    link(REF / "tests" / "run" / "unwritten-stack.S", artifacts / "link.ld",
+         [artifacts / "stubs.o"], unwritten)
+    stack = json.loads(profile_path(profile).read_text())["stack"]
+    unwritten_addr = int(stack["base"], 0) + int(stack["size"], 0) - 8
+    for canary in (False, True):
+        regs = "canary" if canary else "zero"
+        for elf, fuel, outcome in (
+            (artifacts / "exit3.elf", 0, "lean_out_of_fuel"),
+            (artifacts / "exit3.elf", 8, "failure:3"),
+            (artifacts / "exit3.elf", 32, "failure:3"),
+            (unwritten, 8, f"stuck:{unwritten_addr} Out of Memory Range"),
+        ):
+            got = run_lean(profile, elf, workdir, canary, fuel=fuel)
+            report(f"{profile}/{elf.stem} fuel={fuel} {regs} -> {outcome}",
+                   got == (outcome, b"", 0), f"got {got!r}")
+
+
 def main():
     build()
 
     for src in sorted(GUESTS.glob("*.c")):
         for profile in guest_profiles(src.stem):
             case(src.stem, profile)
+    run_boundaries()
 
     passed = sum(results)
     failed = len(results) - passed
