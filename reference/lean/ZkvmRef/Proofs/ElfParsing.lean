@@ -1,4 +1,4 @@
-import ZkvmRef.Loader
+import ZkvmRef.Proofs.AddressSpace
 
 open Sail LeanRV64DExecutable.Functions
 
@@ -120,8 +120,7 @@ def ElfHeaderFits {len : Nat} (file : Vector (BitVec 8) len) : Prop :=
 /-- The validated file and memory extents are mathematical (not wrapping) ends. -/
 def ElfSegmentFits (p : MemoryProfile) (len : Nat) (h : zkvm_phdr) : Prop :=
   h.filesz ≤ h.memsz ∧ h.offset + h.filesz ≤ len ∧ h.vaddr.emod 4 = 0 ∧
-  (p.address_space.base.toNat : Int) ≤ h.vaddr ∧
-  h.vaddr + h.memsz ≤ (p.address_space.base.toNat : Int) + p.address_space.size.toNat ∧
+  SpanWithin p.address_space h.vaddr h.memsz ∧
   ¬ (h.flags.getLsbD 1 = true ∧ h.flags.getLsbD 0 = true) ∧
   (h.flags.getLsbD 0 = true → (h.flags.getLsbD 2 = true ↔ p.exec_perm = .ZKVM_EXEC_RX))
 
@@ -281,8 +280,7 @@ theorem elf_segment_check_iff (p : MemoryProfile) (len : Nat) (hs : List zkvm_ph
         ElfSegmentFits p len h ↔
           ¬ (h.memsz < h.filesz) ∧ ¬ ((len : Int) < h.offset + h.filesz) ∧
           h.vaddr.emod 4 = 0 ∧
-          ((p.address_space.base.toNat : Int) ≤ h.vaddr ∧
-            h.vaddr + h.memsz ≤ (p.address_space.base.toNat : Int) + p.address_space.size.toNat) ∧
+          (zkvm_span_in_space p.address_space h.vaddr h.memsz = true) ∧
           ¬ (h.flags.getLsbD 1 = true ∧ zkvm_is_exec h = true) ∧
           ¬ (zkvm_is_exec h = true ∧
             h.flags &&& (5#32) ≠ (match p.exec_perm with
@@ -291,19 +289,18 @@ theorem elf_segment_check_iff (p : MemoryProfile) (len : Nat) (hs : List zkvm_ph
       · have hExec := (exec_flag_iff h).mp exec
         have rxFlags := elf_rx_flags h.flags hExec
         cases perm : p.exec_perm <;>
-          simp [ElfSegmentFits, exec, hExec, perm, rxFlags.1, rxFlags.2, Int.not_lt, and_assoc]
+          simp [ElfSegmentFits, span_in_space_iff, exec, hExec, perm, rxFlags.1, rxFlags.2, Int.not_lt]
       · have noExec : h.flags.getLsbD 0 = false := by
           cases hf : h.flags.getLsbD 0
           · rfl
           · exact False.elim (exec ((exec_flag_iff h).mpr hf))
-        simp only [ElfSegmentFits, noExec, exec, Bool.false_eq_true, and_false, false_and,
-          not_false_eq_true, false_implies, and_true, Int.not_lt]
+        simp only [ElfSegmentFits, span_in_space_iff, noExec, exec, Bool.false_eq_true, and_false,
+          false_and, not_false_eq_true, false_implies, and_true, Int.not_lt]
     rw [conditions]
-    simp only [zkvm_check_segments, w, z, elf_w_flag, Sail.BitVec.toNatInt,
+    simp only [zkvm_check_segments, w, z, elf_w_flag,
       x, r, show (1#32 ||| 4#32) = 5#32 from rfl, bne_iff_ne, decide_eq_true_eq,
-      LeanRV64DExecutable.Functions.not, Bool.not_eq_true', Bool.and_eq_true,
-      Bool.and_eq_false_iff, decide_eq_false_iff_not]
-    simp only [rejected_segment_test, not_or, Classical.not_not, and_assoc]
+      LeanRV64DExecutable.Functions.not, Bool.not_eq_true', Bool.and_eq_true]
+    simp only [rejected_segment_test, Classical.not_not, and_assoc, Bool.not_eq_false]
     rfl
 
 private theorem separated_symm {a b : zkvm_phdr} (h : ElfSeparated a b) : ElfSeparated b a := by
@@ -455,21 +452,32 @@ theorem elf_sorted_loads_canonical {as bs : List zkvm_phdr} (permutation : as.Pe
   unfold ElfSeparated at sep
   omega
 
-private def elfRegions (p : MemoryProfile) (loads : List zkvm_phdr) : List zkvm_region :=
-  let input := zkvm_paint [] p.input.base.toNat p.input.size.toNat .ZKVM_PERM_R .ZKVM_PAINT_INPUT
-  let ram := zkvm_paint_all input p.memory
-  let stack := zkvm_paint ram p.stack.base.toNat p.stack.size.toNat .ZKVM_PERM_RW .ZKVM_PAINT_STACK
-  zkvm_regions_of (zkvm_sort_pages (zkvm_paint_segments stack (zkvm_sorted_nonempty loads)))
+private def elfProfilePages (p : MemoryProfile) : List zkvm_pages :=
+  zkvm_paint
+    (zkvm_paint_all
+      (zkvm_paint [] (Sail.BitVec.toNatInt p.input.base) (Sail.BitVec.toNatInt p.input.size)
+        .ZKVM_PERM_R .ZKVM_PAINT_INPUT)
+      p.memory)
+    (Sail.BitVec.toNatInt p.stack.base) (Sail.BitVec.toNatInt p.stack.size)
+    .ZKVM_PERM_RW .ZKVM_PAINT_STACK
+
+/-- Lay out the independently admitted loads using the native profile's loadable pages. -/
+def elfLayoutRegions (p : MemoryProfile) (loads : List zkvm_phdr) :
+    Sail.Result (List zkvm_region) String :=
+  match zkvm_paint_segments (elfProfilePages p) (zkvm_sorted_nonempty loads) with
+  | .Ok pages => .Ok (zkvm_regions_of (zkvm_sort_pages pages))
+  | .Err message => .Err message
 
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 4000000 in
-private theorem validated_elf_shape {len : Nat} (p : MemoryProfile) (file : Vector (BitVec 8) len) :
+private theorem validated_elf_shape {len : Nat} (p : MemoryProfile) (file : Vector (BitVec 8) len)
+    (profileOK : zkvm_profile_bounds_valid p = true) :
     match zkvm_validate p file with
     | .Ok img =>
       ElfAdmitted p file ∧ img.elf.entry = elfWord file 24 8 ∧
       img.elf.phdrs = elfProgramHeaders file (elfWord file 32 8) (elfWord file 56 2).toNat ∧
-      img.regions = elfRegions p (elfLoadHeaders file)
-    | .Err _ => ¬ ElfAdmitted p file := by
+      elfLayoutRegions p (elfLoadHeaders file) = .Ok img.regions
+    | .Err _ => ¬ (ElfAdmitted p file ∧ ∃ regions, elfLayoutRegions p (elfLoadHeaders file) = .Ok regions) := by
   have count := elf_word_unsigned file 56 2
   have readCount : 0 ≤ zkvm_rd file 56 2 := by simpa [elf_read_is_byte_fold] using count
   have parse := parse_headers_return file (zkvm_rd file 32 8) (zkvm_rd file 56 2) readCount
@@ -477,7 +485,8 @@ private theorem validated_elf_shape {len : Nat} (p : MemoryProfile) (file : Vect
   simp only [down, read_word8, read_word2] at parse
   unfold zkvm_validate ExceptM.run
   simp only [Vector.length, bind_pure, read_word1, read_word2, read_word4, read_word8,
-    Bool.or_eq_true, bne_iff_ne, decide_eq_true_eq]
+    Bool.or_eq_true, bne_iff_ne, decide_eq_true_eq, profileOK,
+    show LeanRV64DExecutable.Functions.not true = false from rfl, Bool.false_eq_true, if_false]
   by_cases magic : len < 64 ∨ elfWord file 0 4 ≠ 1179403647
   · simp [magic, ElfAdmitted, ElfHeaderFits]
     omega
@@ -499,7 +508,7 @@ private theorem validated_elf_shape {len : Nat} (p : MemoryProfile) (file : Vect
   by_cases table : elfWord file 54 2 ≠ 56 ∨ (len : Int) < elfWord file 32 8 + elfWord file 56 2 * 56
   · simp only [if_pos table]
     intro admitted
-    have span := admitted.1.2.2.2.2.2.2
+    have span := admitted.1.1.2.2.2.2.2.2
     omega
   simp only [if_neg table, run_parse_bind, pure_bind]
   rw [parse]
@@ -520,53 +529,83 @@ private theorem validated_elf_shape {len : Nat} (p : MemoryProfile) (file : Vect
   cases segmentCheck : zkvm_check_segments p len loads with
   | some _ =>
     have invalid : ¬ ∀ h ∈ loads, ElfSegmentFits p len h := by simpa [segmentCheck] using sizes.symm
-    change ¬ ElfAdmitted p file
-    exact fun admitted => invalid (hs ▸ admitted.2.1)
+    intro ⟨admitted, _⟩
+    exact invalid (hs ▸ admitted.2.1)
   | none =>
     have fits := sizes.mp segmentCheck
     cases overlap : zkvm_first_overlap (zkvm_sorted_nonempty loads) with
     | some _ =>
       have invalid : ¬ loads.Pairwise ElfSeparated := by simpa [overlap] using separated.symm
-      change ¬ ElfAdmitted p file
-      exact fun admitted => invalid (hs ▸ admitted.2.2.1)
+      intro ⟨admitted, _⟩
+      exact invalid (hs ▸ admitted.2.2.1)
     | none =>
       have disjoint := separated.mp overlap
       by_cases aligned : (elfWord file 24 8).emod 4 = 0
-      · simp [aligned]
+      · simp only [aligned, ne_self_iff_false, if_false]
         cases entered : zkvm_entry_in_exec (elfWord file 24 8) loads
         · have invalid : ¬ ∃ h ∈ loads, h.flags.getLsbD 0 = true ∧
               h.vaddr ≤ elfWord file 24 8 ∧ elfWord file 24 8 < h.vaddr + h.memsz := by
             simpa [entered] using entry.symm
           simp only [LeanRV64DExecutable.Functions.not, Bool.not_false, if_true,
             run_parse_pure]
-          intro accepted
-          exact invalid (hs ▸ accepted.2.2.2.2.1)
+          intro ⟨admitted, _⟩
+          exact invalid (hs ▸ admitted.2.2.2.2.1)
         · have inside := entry.mp entered
           simp only [LeanRV64DExecutable.Functions.not, Bool.not_true, Bool.false_eq_true, if_false]
           have accept (boot : ∀ address ∈ p.boot_addr, elfWord file 24 8 = (address.toNat : Int)) :
               ElfAdmitted p file := by
             simp only [ElfAdmitted, hs]
             exact ⟨header, fits, disjoint, aligned, inside, boot⟩
-          cases fixed : p.boot_addr with
-          | none =>
-            exact ⟨accept (by simp [fixed]), rfl, rfl, rfl⟩
-          | some address =>
-            dsimp only
-            by_cases atBoot : elfWord file 24 8 = (address.toNat : Int)
-            · have same : elfWord file 24 8 = Sail.BitVec.toNatInt address := atBoot
-              rw [if_pos same]
-              exact ⟨accept (by simpa [fixed] using atBoot), rfl, rfl, rfl⟩
-            · have different : elfWord file 24 8 ≠ Sail.BitVec.toNatInt address := atBoot
-              rw [if_neg different]
-              change ¬ ElfAdmitted p file
-              exact fun admitted => atBoot (admitted.2.2.2.2.2 address (by simp [fixed]))
+          cases fixed : p.boot_addr
+          all_goals
+            first
+            | have boot : ∀ address ∈ p.boot_addr, elfWord file 24 8 = (address.toNat : Int) := by
+                simp [fixed]
+            | rename_i address
+              dsimp only
+              by_cases atBoot : elfWord file 24 8 = (address.toNat : Int)
+              all_goals
+                first
+                | rw [if_neg (show ¬ elfWord file 24 8 ≠ Sail.BitVec.toNatInt address from (· atBoot))]
+                  have boot : ∀ other ∈ p.boot_addr, elfWord file 24 8 = (other.toNat : Int) := by
+                    simpa [fixed] using atBoot
+                  try rw [pure_bind]
+                | rw [if_pos (show elfWord file 24 8 ≠ Sail.BitVec.toNatInt address from atBoot)]
+                  intro ⟨admitted, _⟩
+                  exact atBoot (admitted.2.2.2.2.2 address (by simp [fixed]))
+          all_goals
+            cases paint : zkvm_paint_segments (elfProfilePages p) (zkvm_sorted_nonempty loads) with
+            | Ok pages =>
+              have mapped : elfLayoutRegions p loads = .Ok (zkvm_regions_of (zkvm_sort_pages pages)) :=
+                by simp [elfLayoutRegions, paint]
+              unfold elfProfilePages at paint
+              rw [paint]
+              exact ⟨accept boot, rfl, rfl, mapped⟩
+            | Err diagnostic =>
+              have rejected : elfLayoutRegions p loads = .Err diagnostic := by simp [elfLayoutRegions, paint]
+              unfold elfProfilePages at paint
+              rw [paint]
+              intro ⟨_, regions, mapped⟩
+              rw [rejected] at mapped
+              contradiction
       · simp [aligned, ElfAdmitted]
 
-/-- The native executable validator is exactly the section-independent byte predicate. -/
-theorem elf_validation_iff {len : Nat} (p : MemoryProfile) (file : Vector (BitVec 8) len) :
-    (∃ img, zkvm_validate p file = .Ok img) ↔ ElfAdmitted p file := by
-  have shape := validated_elf_shape p file
-  cases h : zkvm_validate p file <;> simp_all
+/-- On a bounded profile, the validator accepts exactly the independently admitted ELFs
+whose loadable pages fit the profile's native memory layout. -/
+theorem elf_validation_iff {len : Nat} (p : MemoryProfile) (file : Vector (BitVec 8) len)
+    (profileOK : zkvm_profile_bounds_valid p = true) :
+    (∃ img, zkvm_validate p file = .Ok img) ↔
+      ElfAdmitted p file ∧ ∃ regions, elfLayoutRegions p (elfLoadHeaders file) = .Ok regions := by
+  have shape := validated_elf_shape p file profileOK
+  cases h : zkvm_validate p file with
+  | Ok img =>
+    simp only [h] at shape
+    exact ⟨fun _ => ⟨shape.1, _, shape.2.2.2⟩, fun _ => ⟨img, rfl⟩⟩
+  | Err _ =>
+    simp only [h] at shape
+    refine ⟨?_, fun admitted => False.elim (shape admitted)⟩
+    rintro ⟨_, impossible⟩
+    cases impossible
 
 /-- Successful native validation fixes the entry and the decoded program headers;
 it need not fix section-dependent host bindings. -/
@@ -574,7 +613,7 @@ theorem validated_elf_fields {len : Nat} (p : MemoryProfile) (file : Vector (Bit
     (img : Image) (valid : zkvm_validate p file = .Ok img) :
     ElfAdmitted p file ∧ img.elf.entry = elfWord file 24 8 ∧
       img.elf.phdrs = elfProgramHeaders file (elfWord file 32 8) (elfWord file 56 2).toNat := by
-  have shape := validated_elf_shape p file
+  have shape := validated_elf_shape p file (validated_profile_bounds p file img valid)
   rw [valid] at shape
   exact ⟨shape.1, shape.2.1, shape.2.2.1⟩
 
@@ -586,6 +625,26 @@ theorem validated_load_headers {len : Nat} (p : MemoryProfile) (file : Vector (B
   rw [(validated_elf_fields p file img valid).2.2]
   rfl
 
+/-- Admission derives the exact nonwrapping footprint of every installer loop and
+disjoint write addresses for every pair of loadable program headers. -/
+theorem validated_installer_footprints {len : Nat} (p : MemoryProfile) (file : Vector (BitVec 8) len)
+    (img : Image) (valid : zkvm_validate p file = .Ok img) :
+    let loads := img.elf.phdrs.filter (·.ptype == 1)
+    (∀ h ∈ loads, h.vaddr + h.memsz ≤ p.address_space.limit ∧
+      ∀ address, SegmentWritesAt h address ↔ h.vaddr ≤ address ∧ address < h.vaddr + h.memsz) ∧
+    loads.Pairwise (fun a b => ∀ address, ¬ (SegmentWritesAt a address ∧ SegmentWritesAt b address)) := by
+  simp only [validated_load_headers p file img valid]
+  have admitted := (validated_elf_fields p file img valid).1
+  have profileOK := validated_profile_bounds p file img valid
+  have top := (profile_ranges_within p profileOK).2.1
+  have fileSizes h mem := (admitted_load_payload_in_file p file admitted h mem).2.1
+  have checked := (elf_segment_check_iff p len _).mpr admitted.2.1
+  refine ⟨?_, checked_installer_disjoint p len _ profileOK checked fileSizes admitted.2.2.1⟩
+  intro h mem
+  obtain ⟨fileFits, rangeFits⟩ := checked_segment_span p len _ checked h mem
+  exact ⟨rangeFits.2.2, segment_write_footprint_iff p.address_space h top rangeFits
+    ⟨fileSizes h mem, fileFits⟩⟩
+
 /-- A permutation of load headers, with unchanged entry and header checks,
 cannot change admission or the validator's physical memory regions. -/
 theorem elf_load_permutation {len : Nat} (p : MemoryProfile) (a b : Vector (BitVec 8) len)
@@ -594,7 +653,8 @@ theorem elf_load_permutation {len : Nat} (p : MemoryProfile) (a b : Vector (BitV
     (permutation : (elfLoadHeaders a).Perm (elfLoadHeaders b)) :
     ∃ other, zkvm_validate p b = .Ok other ∧ other.elf.entry = img.elf.entry ∧
       other.regions = img.regions := by
-  have original := validated_elf_shape p a
+  have profileOK := validated_profile_bounds p a img valid
+  have original := validated_elf_shape p a profileOK
   simp only [valid] at original
   obtain ⟨_, sizes, separated, aligned, inside, boot⟩ := original.1
   have admitted : ElfAdmitted p b := by
@@ -603,18 +663,19 @@ theorem elf_load_permutation {len : Nat} (p : MemoryProfile) (a b : Vector (BitV
       separated.perm permutation separated_symm, aligned, ?_, boot⟩
     obtain ⟨h, present, props⟩ := inside
     exact ⟨h, permutation.mem_iff.mp present, props⟩
-  obtain ⟨other, accepted⟩ := (elf_validation_iff p b).mpr admitted
-  have shape := validated_elf_shape p b
-  simp only [accepted] at shape
   have lengths : ∀ h ∈ elfLoadHeaders a, 0 ≤ h.memsz := by
     intro h present
     have nonnegative := (admitted_load_payload_in_file p a original.1 h present).2.1
     have fits := (sizes h present).1
     omega
   have sorted := elf_sorted_loads_canonical permutation lengths separated
+  have layout : elfLayoutRegions p (elfLoadHeaders b) = .Ok img.regions := by
+    simpa only [elfLayoutRegions, sorted] using original.2.2.2
+  obtain ⟨other, accepted⟩ := (elf_validation_iff p b profileOK).mpr ⟨admitted, _, layout⟩
+  have shape := validated_elf_shape p b profileOK
+  simp only [accepted] at shape
   refine ⟨other, accepted, shape.2.1.trans (entry.symm.trans original.2.1.symm), ?_⟩
-  rw [shape.2.2.2, original.2.2.2]
-  simp only [elfRegions, sorted]
+  simpa only [Sail.Result.Ok.injEq] using shape.2.2.2.symm.trans layout
 
 /-- If both files contain the required header and payload spans, changing their
 total size or bytes outside those fields does not affect their ELF admission. -/
