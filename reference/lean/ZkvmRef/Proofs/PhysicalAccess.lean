@@ -658,4 +658,1064 @@ theorem unpaint_pages_exact (ps : List zkvm_pages) (first last page : Int)
       (try split) <;> (try split) <;> (try dsimp only) <;>
       (try simp only [covers_page_cons, ih]) <;> grind
 
+/- Ordinary scalar accesses in the native machine-mode, bare address space. -/
+
+private abbrev scalarAccess (write : Bool) : MemoryAccessType mem_payload :=
+  if write then .Store .Data else .Load .Data
+
+private abbrev scalarAccessFault (write : Bool) : ExceptionType :=
+  if write then .E_SAMO_Access_Fault () else .E_Load_Access_Fault ()
+
+private theorem scalar_privilege_value (s : MState) (write : Bool) (status : BitVec 64)
+    (mprv : _get_Mstatus_MPRV status = 0#1) :
+    (effectivePrivilege (scalarAccess write) status .Machine).run s = .ok .Machine s := by
+  cases write <;> simp [scalarAccess, effectivePrivilege, mprv] <;> rfl
+
+private theorem scalar_bare (s : MState) :
+    (translationMode .Machine).run s = .ok .Bare s := rfl
+
+private theorem scalar_translation (s : MState) (write : Bool) (address : BitVec 64)
+    (status : BitVec 64)
+    (machine : s.regs.get? Register.cur_privilege = some .Machine)
+    (stored : s.regs.get? Register.mstatus = some status)
+    (mprv : _get_Mstatus_MPRV status = 0#1) :
+    (translateAddr (.Virtaddr address) (scalarAccess write)).run s =
+      .ok (.Ok (.Physaddr address, .PBMT_PMA, ())) s := by
+  have shadow : (is_shadow_stack_access (scalarAccess write)).run s = .ok false s := by
+    cases write <;> rfl
+  simp only [translateAddr, SailME.run, PreSail.PreSailME.run, ExceptT.run_bind,
+    EStateM.run_bind, lift_sail, read_register s _ stored, read_register s _ machine,
+    scalar_privilege_value s write status mprv, scalar_bare, shadow, Bool.false_eq_true, if_false]
+  rfl
+
+private theorem scalar_alignment (s : MState) (write : Bool) :
+    (plat_misaligned_exception (scalarAccess write) false).run s = .ok none s := by
+  cases write <;> rfl
+
+private theorem scalar_plain_read (s : MState) (status : BitVec 64)
+    (address : physaddr) (width : Nat)
+    (machine : s.regs.get? Register.cur_privilege = some .Machine)
+    (stored : s.regs.get? Register.mstatus = some status)
+    (mprv : _get_Mstatus_MPRV status = 0#1) :
+    (mem_read (.Load .Data) .PBMT_PMA address width false false false).run s =
+      match (checked_mem_read (.Load .Data) .PBMT_PMA .Machine address width
+          false false false false).run s with
+      | .ok (.Ok (v, _)) t => .ok (.Ok v) t
+      | .ok (.Err e) t => .ok (.Err e) t
+      | .error e t => .error e t := by
+  have priv : (effectivePrivilege (.Load .Data) status .Machine).run s = .ok .Machine s :=
+    scalar_privilege_value s false status mprv
+  simp only [mem_read, mem_read_priv, mem_read_priv_meta, EStateM.run_bind, read_register s _ stored,
+    read_register s _ machine, priv, Bool.false_or, Bool.false_and, Bool.false_eq_true, if_false]
+  cases (checked_mem_read (.Load .Data) .PBMT_PMA .Machine address width false false false false).run s with
+  | error => rfl
+  | ok r t =>
+    cases r with
+    | Ok value => cases value; rfl
+    | Err => rfl
+
+private theorem scalar_plain_write_ea (s : MState) (status : BitVec 64)
+    (address : physaddr) (width : Nat)
+    (machine : s.regs.get? Register.cur_privilege = some .Machine)
+    (stored : s.regs.get? Register.mstatus = some status)
+    (mprv : _get_Mstatus_MPRV status = 0#1) :
+    (mem_write_ea address width (.Store .Data) .PBMT_PMA false false false).run s =
+      match (phys_access_check (.Store .Data) .PBMT_PMA .Machine address width false).run s with
+      | .ok (some e) t => .ok (.Err e) t
+      | .ok none t => .ok (.Ok ()) t
+      | .error e t => .error e t := by
+  have priv : (effectivePrivilege (.Store .Data) status .Machine).run s = .ok .Machine s :=
+    scalar_privilege_value s true status mprv
+  simp only [mem_write_ea, EStateM.run_bind, read_register s _ stored, read_register s _ machine, priv]
+  cases (phys_access_check (.Store .Data) .PBMT_PMA .Machine address width false).run s with
+  | error => rfl
+  | ok r t => cases r <;> rfl
+
+private theorem scalar_plain_write (s : MState) (status : BitVec 64)
+    (address : physaddr) (width : Nat) (value : BitVec (8 * width))
+    (machine : s.regs.get? Register.cur_privilege = some .Machine)
+    (stored : s.regs.get? Register.mstatus = some status)
+    (mprv : _get_Mstatus_MPRV status = 0#1) :
+    (mem_write_value address width value (.Store .Data) .PBMT_PMA false false false).run s =
+      (checked_mem_write address width value (.Store .Data) .PBMT_PMA .Machine () false false false).run s := by
+  have priv : (effectivePrivilege (.Store .Data) status .Machine).run s = .ok .Machine s :=
+    scalar_privilege_value s true status mprv
+  simp only [mem_write_value, mem_write_value_meta, mem_write_value_priv_meta, EStateM.run_bind,
+    read_register s _ stored, read_register s _ machine, priv, default_meta,
+    Bool.false_or, Bool.false_and, Bool.false_eq_true, if_false]
+  cases (checked_mem_write address width value (.Store .Data) .PBMT_PMA .Machine () false false false).run s <;> rfl
+
+private theorem scalar_non_mmio (s : MState) (address : BitVec 64) (width : Nat)
+    (htif : s.regs.get? Register.htif_tohost_base = some none) :
+    (within_mmio_readable (.Physaddr address) width).run s = .ok false s ∧
+      (within_mmio_writable (.Physaddr address) width).run s = .ok false s := by
+  have none : (within_htif_writable (.Physaddr address) width).run s = .ok false s := by
+    simp only [within_htif_writable, EStateM.run_bind, read_register s _ htif]
+    rfl
+  have clint : (within_clint (.Physaddr address) width).run s = .ok false s := rfl
+  have sig : (within_sig (.Physaddr address) width).run s = .ok false s := rfl
+  constructor <;> simp only [within_mmio_readable, within_mmio_writable, within_htif_readable,
+    get_config_rvfi, Bool.false_eq_true, if_false, EStateM.run_bind, none, clint, sig] <;> rfl
+
+private theorem scalar_pma_permitted (s : MState) (write : Bool) (address : physaddr)
+    (width : Nat) (regions : List PMA_Region) (r : PMA_Region)
+    (stored : s.regs.get? Register.pma_regions = some regions)
+    (found : matching_pma_region regions address width = some r)
+    (permission : (if write then r.attributes.writable else r.attributes.readable) = true)
+    (aligned : is_aligned_paddr address width = true) :
+    (phys_access_check (scalarAccess write) .PBMT_PMA .Machine address width false).run s =
+      .ok none s := by
+  rw [phys_access_check, EStateM.run_bind, show
+    (pmpCheck address width (scalarAccess write) .Machine).run s = .ok none s from rfl]
+  change (pmaCheck address width (scalarAccess write) .PBMT_PMA false).run s = _
+  cases r
+  cases write <;> simp only [Bool.false_eq_true, if_false, if_true] at permission
+  all_goals
+    simp [scalarAccess, pmaCheck, SailME.run, PreSail.PreSailME.run, ExceptT.run_bind,
+      EStateM.run_bind, lift_sail, read_register s _ stored, found, override_PMA, PreSail.assert,
+      permission, aligned, LeanRV64DExecutable.Functions.not]
+
+/-- Every split subaccess must fit a single mapping, but different subaccesses
+may use different adjacent mappings. Any covering PMA grants access. -/
+def ScalarChunkPermitted (regions : List PMA_Region) (write : Bool)
+    (address : BitVec 64) (width : Nat) : Prop :=
+  let covers := fun r : PMA_Region => r.base.toNat ≤ address.toNat ∧
+    address.toNat + width ≤ r.base.toNat + r.size.toNat
+  (∃ r ∈ regions, covers r) ∧
+  (∀ r ∈ regions, covers r → (if write then r.attributes.writable else r.attributes.readable) = true)
+
+private theorem matching_scalar_chunk (regions : List PMA_Region) (write : Bool)
+    (address : BitVec 64) (width : Nat)
+    (positive : 0 < width) (narrow : width < 2 ^ 64) (bounded : address.toNat + width ≤ 2 ^ 64)
+    (wellFormed : ∀ r ∈ regions, 0 < r.base.toNat ∧ r.base.toNat + r.size.toNat ≤ 2 ^ 64)
+    (allowed : ScalarChunkPermitted regions write address width) :
+    ∃ r, matching_pma_region regions (.Physaddr address) width = some r ∧
+      (if write then r.attributes.writable else r.attributes.readable) = true := by
+  have castWidth := pma_width_exact width narrow
+  have castAddr : (zero_extend (m := 64) address).toNat = address.toNat := by
+    simp [zero_extend, Sail.BitVec.zeroExtend, BitVec.zeroExtend]
+  change ∃ r, matching_pma_region_bits_range regions (zero_extend (m := 64) address)
+    (to_bits width) = some r ∧
+    (if write then r.attributes.writable else r.attributes.readable) = true
+  induction regions with
+  | nil => simp [ScalarChunkPermitted] at allowed
+  | cons r rs ih =>
+    have ⟨base, ending⟩ := wellFormed r List.mem_cons_self
+    have fit := pma_range_subset_iff (zero_extend (m := 64) address) (to_bits width) r.base r.size
+      (by rwa [castWidth]) (by rwa [castAddr, castWidth]) base ending
+    rw [castAddr, castWidth] at fit
+    unfold ScalarChunkPermitted at allowed
+    simp only [matching_pma_region_bits_range]
+    split
+    · rename_i yes
+      exact ⟨r, rfl, allowed.2 r List.mem_cons_self (fit.mp yes)⟩
+    · rename_i no
+      apply ih (fun q mem => wellFormed q (List.mem_cons_of_mem _ mem))
+      refine ⟨?_, fun q mem => allowed.2 q (List.mem_cons_of_mem _ mem)⟩
+      obtain ⟨q, member, cover⟩ := allowed.1
+      rcases List.mem_cons.mp member with rfl | rem
+      · exact False.elim (no (fit.mpr cover))
+      · exact ⟨q, rem, cover⟩
+
+private theorem scalar_run_pure {α : Type} (a : α) (s : MState) :
+    (pure a : SailM α).run s = .ok a s := rfl
+
+private theorem scalar_run_except_pure {ε α : Type} (a : α) (s : MState) :
+    (pure a : ExceptT ε SailM α).run.run s = .ok (.ok a) s := rfl
+
+
+private theorem initialized_read_bytes (s : MState) (a width : Nat)
+    (initialized : ∀ i < width, ∃ b, s.mem.get? (a + i) = some b) :
+    ∃ data, (PreSail.readBytes width a : SailM _).run s = .ok (data, none) s := by
+  have first {a : Nat} {b : BitVec 8} (stored : s.mem.get? a = some b) :
+      (PreSail.readByte a : SailM _).run s = .ok b s := by
+    simp only [PreSail.readByte, EStateM.run_bind, show (get : SailM MState).run s = .ok s s from rfl,
+      stored]
+    rfl
+  induction width generalizing a with
+  | zero => exact ⟨_, rfl⟩
+  | succ n ih =>
+    obtain ⟨b, found⟩ := initialized 0 (Nat.zero_lt_succ n)
+    rw [Nat.add_zero] at found
+    cases n with
+    | zero =>
+      refine ⟨b, ?_⟩
+      simp only [PreSail.readBytes, EStateM.run_bind, first found]
+      rfl
+    | succ n =>
+      obtain ⟨data, read⟩ := ih (a + 1) (fun i within => by
+        simpa [Nat.add_assoc, Nat.add_comm 1 i] using initialized (i + 1) (by omega))
+      refine ⟨data.append b, ?_⟩
+      rw [PreSail.readBytes]
+      all_goals try omega
+      simp only [EStateM.run_bind, first found, read]
+      rfl
+
+private theorem scalar_plain_ram_read (s : MState) (address : BitVec 64) (width : Nat)
+    (initialized : ∀ i < width, ∃ b, s.mem.get? (address.toNat + i) = some b) :
+    ∃ data, (read_ram .Read_plain (.Physaddr address) width false).run s = .ok (data, ()) s := by
+  obtain ⟨data, read⟩ := initialized_read_bytes s address.toNat width initialized
+  refine ⟨data, ?_⟩
+  simp only [read_ram, PreSail.ConcurrencyInterfaceV1.sail_mem_read, EStateM.run_bind, scalar_run_pure]
+  erw [read]
+  rfl
+
+private theorem scalar_write_bytes (s : MState) (xs : List (Nat × BitVec 8)) :
+    (List.forM xs (fun (a, v) => (PreSail.writeByte a v : SailM PUnit))).run s =
+      .ok PUnit.unit {s with mem := xs.foldl (fun mem (a, v) => mem.insert a v) s.mem} := by
+  induction xs generalizing s with
+  | nil => cases s; rfl
+  | cons item rest ih =>
+    rcases item with ⟨a, v⟩
+    rw [List.forM, EStateM.run_bind]
+    exact ih {s with mem := s.mem.insert a v}
+
+private abbrev scalarStoreMem (s : MState) (address : BitVec 64) {width : Nat}
+    (data : BitVec (8 * width)) :=
+  (List.ofFn (fun (i : Fin width) => (address.toNat + i.val, data.extractLsb' (8 * i.val) 8))).foldl
+    (fun mem (a, v) => (mem : Std.ExtHashMap Nat (BitVec 8)).insert a v) s.mem
+
+private theorem scalar_plain_ram_write (s : MState) (address : BitVec 64) (width : Nat)
+    (value : BitVec (8 * width)) :
+    (write_ram .Write_plain (.Physaddr address) width value ()).run s =
+      .ok true {s with mem := scalarStoreMem s address value} := by
+  unfold write_ram
+  have written : (PreSail.writeBytes address.toNat value : SailM Bool).run s =
+      .ok true {s with mem := scalarStoreMem s address value} := by
+    unfold PreSail.writeBytes
+    rw [EStateM.run_bind, scalar_write_bytes]
+    rfl
+  simp only [PreSail.ConcurrencyInterfaceV1.sail_mem_write, EStateM.run_bind, scalar_run_pure]
+  erw [written]
+  rfl
+
+
+/-- Register premises for an ordinary reference access. The pinned target
+does not have PMP, CLINT or signature MMIO; HTIF is disabled in this state. -/
+structure ScalarRamControls (s : MState) (regions : List PMA_Region) : Prop where
+  machine : s.regs.get? Register.cur_privilege = some .Machine
+  status : ∃ status, s.regs.get? Register.mstatus = some status ∧ _get_Mstatus_MPRV status = 0#1
+  htif : s.regs.get? Register.htif_tohost_base = some none
+  pma : s.regs.get? Register.pma_regions = some regions
+  bounds : ∀ r ∈ regions, 0 < r.base.toNat ∧ 0 < r.size.toNat ∧
+    r.base.toNat + r.size.toNat ≤ 2 ^ 64
+
+private theorem scalar_ram_read (s : MState) (regions : List PMA_Region)
+    (address : BitVec 64) (width : Nat) (ctl : ScalarRamControls s regions)
+    (positive : 0 < width) (narrow : width < 2 ^ 64) (ending : address.toNat + width ≤ 2 ^ 64)
+    (aligned : is_aligned_paddr (.Physaddr address) width = true)
+    (permitted : ScalarChunkPermitted regions false address width)
+    (initialized : ∀ i < width, ∃ b, s.mem.get? (address.toNat + i) = some b) :
+    ∃ data, (mem_read (.Load .Data) .PBMT_PMA (.Physaddr address) width false false false).run s =
+      .ok (.Ok data) s := by
+  obtain ⟨status, stored, mprv⟩ := ctl.status
+  obtain ⟨r, found, readable⟩ := matching_scalar_chunk regions false address width positive narrow
+    ending (fun r mem => ⟨(ctl.bounds r mem).1, (ctl.bounds r mem).2.2⟩) permitted
+  have perm : (phys_access_check (.Load .Data) .PBMT_PMA .Machine (.Physaddr address) width
+      false).run s = .ok none s :=
+    scalar_pma_permitted s false _ width regions r ctl.pma found readable aligned
+  obtain ⟨value, read⟩ := scalar_plain_ram_read s address width initialized
+  refine ⟨value, ?_⟩
+  rw [scalar_plain_read s status _ width ctl.machine stored mprv]
+  simp only [checked_mem_read, EStateM.run_bind, perm, (scalar_non_mmio s address width ctl.htif).1,
+    Bool.false_eq_true, if_false, show (read_kind_of_flags false false false).run s =
+      .ok .Read_plain s from rfl, read]
+  rfl
+
+private theorem scalar_ram_write (s : MState) (regions : List PMA_Region)
+    (address : BitVec 64) (width : Nat) (value : BitVec (8 * width))
+    (ctl : ScalarRamControls s regions)
+    (positive : 0 < width) (narrow : width < 2 ^ 64) (ending : address.toNat + width ≤ 2 ^ 64)
+    (aligned : is_aligned_paddr (.Physaddr address) width = true)
+    (permitted : ScalarChunkPermitted regions true address width) :
+    (mem_write_ea (.Physaddr address) width (.Store .Data) .PBMT_PMA false false false).run s =
+        .ok (.Ok ()) s ∧
+    (mem_write_value (.Physaddr address) width value (.Store .Data) .PBMT_PMA false false false).run s =
+        .ok (.Ok true) {s with mem := scalarStoreMem s address value} := by
+  obtain ⟨status, stored, mprv⟩ := ctl.status
+  obtain ⟨r, found, writable⟩ := matching_scalar_chunk regions true address width positive narrow
+    ending (fun r mem => ⟨(ctl.bounds r mem).1, (ctl.bounds r mem).2.2⟩) permitted
+  have perm : (phys_access_check (.Store .Data) .PBMT_PMA .Machine (.Physaddr address) width
+      false).run s = .ok none s :=
+    scalar_pma_permitted s true _ width regions r ctl.pma found writable aligned
+  constructor
+  · rw [scalar_plain_write_ea s status _ width ctl.machine stored mprv, perm]
+  · rw [scalar_plain_write s status _ width value ctl.machine stored mprv]
+    simp only [checked_mem_write, EStateM.run_bind, perm, (scalar_non_mmio s address width ctl.htif).2,
+      Bool.false_eq_true, if_false, show (write_kind_of_flags false false false).run s =
+        .ok .Write_plain s from rfl, scalar_plain_ram_write]
+    rfl
+
+private def ScalarLoopResult {ε α : Type} (inv : Nat → α → MState → Prop)
+    (stop n : Nat) (fault : ε) (r : EStateM.Result (Error exception) MState (Except ε α)) : Prop :=
+  if stop = n then ∃ a s, r = .ok (.ok a) s ∧ inv stop a s
+  else ∃ a s, r = .ok (.error fault) s ∧ inv stop a s
+
+private theorem scalar_until {ε α : Type}
+    (done : α → ExceptT ε SailM Bool) (body : α → ExceptT ε SailM α)
+    (inv : Nat → α → MState → Prop) (n stop : Nat) (fault : ε)
+    (progress : ∀ i < stop, ∀ a s, inv i a s →
+      ∃ b t, (body a).run.run s = .ok (.ok b) t ∧ inv (i + 1) b t)
+    (finished : ∀ i a s, inv i a s → (done a).run.run s = .ok (.ok (i == n)) s)
+    (blocked : ∀ a s, stop < n → inv stop a s → (body a).run.run s = .ok (.error fault) s)
+    (fuel i : Nat) (a : α) (s : MState) (remaining : i + fuel = n)
+    (before : i ≤ stop) (within : stop ≤ n) (start : inv i a s) :
+    ScalarLoopResult inv stop n fault ((untilFuelM fuel done a body).run.run s) := by
+  induction fuel generalizing i a s with
+  | zero =>
+    have same : i = stop := by omega
+    subst i
+    have ending : stop = n := by omega
+    exact if_pos ending |>.mpr ⟨a, s, rfl, start⟩
+  | succ fuel ih =>
+    by_cases atStop : i = stop
+    · subst i
+      have early : stop < n := by omega
+      unfold ScalarLoopResult
+      rw [if_neg (by omega)]
+      refine ⟨a, s, ?_, start⟩
+      rw [untilFuelM, untilFuelM.go]
+      simp only [ExceptT.run_bind, EStateM.run_bind, blocked a s early start]
+      rfl
+    · obtain ⟨b, t, action, next⟩ := progress i (by omega) a s start
+      have nextResult := ih (i + 1) b t (by omega) (by omega) next
+      have stepRun :
+          (untilFuelM (fuel + 1) done a body).run.run s = (untilFuelM fuel done b body).run.run t := by
+        rw [show untilFuelM (fuel + 1) done a body =
+          (do let x ← body a; if ← done x then pure x else untilFuelM fuel done x body) from rfl]
+        simp only [ExceptT.run_bind, EStateM.run_bind, action, finished _ _ _ next]
+        by_cases last : i + 1 = n
+        · have empty : fuel = 0 := by omega
+          subst fuel
+          simp only [last, beq_self_eq_true, if_true]
+          rfl
+        · simp only [beq_eq_false_iff_ne.mpr last, Bool.false_eq_true, if_false]
+      exact stepRun ▸ nextResult
+
+private def scalarChunkAddress (base : BitVec 64) (chunk : Int) (i : Nat) : BitVec 64 :=
+  Sail.BitVec.addInt base ((i : Int) * chunk)
+
+/-- Input shape shared by ordinary scalar loads and stores. The split is
+that of the generated Sail machine; `endBound` uses a mathematical end. -/
+structure ScalarFootprint (s : MState) (base : BitVec 64)
+    (width : Nat) (count chunk : Int) : Prop where
+  positive : 0 < width
+  scalar : width ≤ 8
+  endBound : base.toNat + width ≤ 2 ^ 64
+  split : (split_misaligned (.Virtaddr base) width).run s = .ok (count, chunk) s
+
+private theorem scalar_chunk_extent (s : MState) (base : BitVec 64) (width : Nat)
+    (count chunk : Int) (shape : ScalarFootprint s base width count chunk) (i : Nat)
+    (within : i < count.toNat) :
+    0 < chunk.toNat ∧ chunk.toNat < 2 ^ 64 ∧
+      (scalarChunkAddress base chunk i).toNat + chunk.toNat ≤ 2 ^ 64 ∧
+      (scalarChunkAddress base chunk i).toNat = base.toNat + i * chunk.toNat := by
+  have ⟨positive, total⟩ := split_sizes s (.Virtaddr base) width count chunk shape.positive shape.split
+  have chunkNat : (chunk.toNat : Int) = chunk := Int.toNat_of_nonneg (by omega)
+  have countNat : (count.toNat : Int) = count := Int.toNat_of_nonneg (by omega)
+  have exactWidth : count.toNat * chunk.toNat = width := by
+    exact_mod_cast (show ((count.toNat * chunk.toNat : Nat) : Int) = (width : Int) by
+      rw [Int.natCast_mul, chunkNat, countNat, total])
+  have partialWidth := Nat.mul_le_mul_right chunk.toNat (show i + 1 ≤ count.toNat by omega)
+  rw [Nat.add_mul, Nat.one_mul, exactWidth] at partialWidth
+  have fits := shape.endBound
+  have narrow := shape.scalar
+  have offsetExact : (BitVec.ofInt 64 ((i : Int) * chunk)).toNat = i * chunk.toNat := by
+    have castOffset : ((i * chunk.toNat : Nat) : Int) = (i : Int) * chunk := by
+      rw [Int.natCast_mul, chunkNat]
+    rw [← castOffset, BitVec.toNat_ofInt, Int.emod_eq_of_lt (by omega) (by omega)]
+    rfl
+  have start : (scalarChunkAddress base chunk i).toNat = base.toNat + i * chunk.toNat := by
+    rw [scalarChunkAddress, Sail.BitVec.addInt, BitVec.toNat_add, offsetExact, Nat.mod_eq_of_lt (by omega)]
+  exact ⟨by omega, by omega, by rw [start]; omega, start⟩
+
+/-- Each earlier translated subaccess fits permitted RAM. For a load, the
+bytes read by that subaccess are initialized; stores need no prior values. -/
+def ScalarPrefix (s : MState) (regions : List PMA_Region) (write : Bool)
+    (base : BitVec 64) (chunk : Int) (stop : Nat) : Prop :=
+  ∀ i < stop,
+    let address := scalarChunkAddress base chunk i
+    is_aligned_paddr (.Physaddr address) chunk.toNat = true ∧
+    ScalarChunkPermitted regions write address chunk.toNat ∧
+    (write = false → ∀ j < chunk.toNat, ∃ b, s.mem.get? (address.toNat + j) = some b)
+
+private theorem scalar_guard_denied (s : MState) (p : MemoryProfile) (regions : List PMA_Region)
+    (ctl : ScalarRamControls s regions) (unmapped : GuardsUnmapped p s)
+    (write : Bool) (address : BitVec 64) (width byte : Nat)
+    (narrow : width < 2 ^ 64) (bounded : address.toNat + width ≤ 2 ^ 64)
+    (inside : InRange address.toNat width byte)
+    (guard : InRange zkvm_null_page.base.toNat zkvm_null_page.size.toNat byte ∨
+      InRange (zkvm_stack_guard p).base.toNat (zkvm_stack_guard p).size.toNat byte) :
+    (phys_access_check (scalarAccess write) .PBMT_PMA .Machine (.Physaddr address)
+      width false).run s = .ok (some (scalarAccessFault write)) s := by
+  have regions_eq : pmaRegions s = regions := by simp [pmaRegions, regOr, ctl.pma]
+  have missing : matching_pma_region regions (.Physaddr address) width = none := by
+    have addr : (zero_extend (m := 64) address).toNat = address.toNat := by
+      simp [zero_extend, Sail.BitVec.zeroExtend, BitVec.zeroExtend]
+    have size := pma_width_exact width narrow
+    unfold matching_pma_region
+    apply no_pma_match_at_gap _ _ _ byte
+    · erw [addr, size]; exact bounded
+    · erw [addr, size]; exact inside
+    · intro r found
+      exact ⟨(ctl.bounds r found).1, (ctl.bounds r found).2.2,
+        unmapped r (regions_eq ▸ found) byte guard⟩
+  have pmp : (pmpCheck (.Physaddr address) width (scalarAccess write) .Machine).run s =
+      .ok none s := rfl
+  rw [phys_access_check, EStateM.run_bind, pmp]
+  have kind : (accessFaultFromAccessType (scalarAccess write)).run s =
+      .ok (scalarAccessFault write) s := by cases write <;> rfl
+  apply pma_missing_region_faults
+  · simpa only [regions_eq] using ctl.pma
+  · simpa only [regions_eq] using missing
+  · exact kind
+
+private def scalarAdvance (count : Int) (finished : Bool) (i : Nat) : Bool × Nat :=
+  if i == (count - 1).toNat then (true, i) else (finished, ((i : Int) + 1).toNat)
+
+private def ScalarCursor (count : Int) (i : Nat) (finished : Bool) (offset : Nat) : Prop :=
+  finished = (i == count.toNat) ∧ offset = min i (count.toNat - 1)
+
+private theorem scalar_cursor_next (count : Int) (i : Nat) (finished : Bool)
+    (within : i < count.toNat) (start : ScalarCursor count i finished i) :
+    let next := scalarAdvance count finished i
+    ScalarCursor count (i + 1) next.1 next.2 := by
+  have castCount : (count.toNat : Int) = count := Int.toNat_of_nonneg (by omega)
+  have notDone : (i == count.toNat) = false := beq_eq_false_iff_ne.mpr (by omega)
+  have off : finished = false := start.1.trans notDone
+  by_cases last : i + 1 = count.toNat
+  · have yes : (i == (count - 1).toNat) = true := beq_iff_eq.mpr (by omega)
+    simp only [scalarAdvance, yes, if_true, ScalarCursor, last, beq_self_eq_true, true_and]
+    omega
+  · have no : (i == (count - 1).toNat) = false := beq_eq_false_iff_ne.mpr (by omega)
+    simp only [scalarAdvance, no, Bool.false_eq_true, if_false, ScalarCursor, off,
+      beq_eq_false_iff_ne.mpr last, true_and]
+    omega
+
+private abbrev ScalarLoadAcc (count chunk : Int) := BitVec (8 * count * chunk).toNat × Bool × Nat
+private abbrev ScalarStoreAcc := Bool × Nat × Bool
+
+private def scalarLoadBody (base : BitVec 64) (width : Nat) (count chunk : Int)
+    (arg : ScalarLoadAcc count chunk) :
+    SailME (Result (BitVec (8 * width)) ExecutionResult) (ScalarLoadAcc count chunk) := do
+  let data := arg.1
+  let finished := arg.2.1
+  let i := arg.2.2
+  assert true "loop dummy assert"
+  let a := scalarChunkAddress base chunk i
+  let data ← ((do
+    match (← translateAddr (.Virtaddr a) (.Load .Data)) with
+    | .Err (e, _) => SailME.throw (← do pure (.Err (← memory_exception (.Virtaddr a) e)))
+    | .Ok (paddr, pbmt, _) =>
+      match (← mem_read (.Load .Data) pbmt paddr chunk.toNat false false false) with
+      | .Err e => SailME.throw (← do pure (.Err (← memory_exception (.Virtaddr a) e)))
+      | .Ok v => do
+        pure ()
+        pure (Sail.BitVec.updateSubrange (data.setWidth (8 * count.toNat * chunk.toNat))
+          (((8 * ((i : Int) + 1)) * chunk) - 1).toNat ((8 * (i : Int)) * chunk).toNat v)) :
+    SailME (Result (BitVec (8 * width)) ExecutionResult) (BitVec (8 * count.toNat * chunk.toNat)))
+  let next := scalarAdvance count finished i
+  pure (data.setWidth (8 * count * chunk).toNat, next.1, next.2)
+
+private def scalarStoreBody (base : BitVec 64) (width : Nat) (count chunk : Int)
+    (value : BitVec (8 * width)) (arg : ScalarStoreAcc) :
+    SailME (Result Bool ExecutionResult) ScalarStoreAcc := do
+  let finished := arg.1
+  let i := arg.2.1
+  let ok := arg.2.2
+  assert true "loop dummy assert"
+  let a := scalarChunkAddress base chunk i
+  let ok ← ((do
+    match (← translateAddr (.Virtaddr a) (.Store .Data)) with
+    | .Err (e, _) => SailME.throw (← do pure (.Err (← memory_exception (.Virtaddr a) e)))
+    | .Ok (paddr, pbmt, _) => do
+      assert (false == is_store_conditional (.Store mem_payload.Data)) "sys/vmem_utils.sail:140.50-140.51"
+      match (← mem_write_ea paddr chunk.toNat (.Store .Data) pbmt false false false) with
+      | .Err e => SailME.throw (← do pure (.Err (← memory_exception (.Virtaddr a) e)))
+      | .Ok () =>
+        let piece := Sail.BitVec.extractLsb value
+          (((8 * ((i : Int) + 1)) * chunk) - 1).toNat ((8 * (i : Int)) * chunk).toNat
+        match (← mem_write_value paddr chunk.toNat piece (.Store .Data) pbmt false false false) with
+        | .Err e => SailME.throw (← do pure (.Err (← memory_exception (.Virtaddr a) e)))
+        | .Ok b => pure (ok && b)) : SailME (Result Bool ExecutionResult) Bool)
+  let next := scalarAdvance count finished i
+  pure (next.1, next.2, ok)
+
+private theorem scalar_read_loop (s : MState) (base : BitVec 64) (width : Nat) (count chunk : Int)
+    (part : (split_misaligned (.Virtaddr base) width).run s = .ok (count, chunk) s) :
+    (vmem_read_addr (.Virtaddr base) width (.Load .Data) false false false).run s =
+      (SailME.run (do
+        let (data, _, _) ← do
+          let vars ← untilFuelM count.toNat (fun a => pure a.2.1)
+            (zeros, false, 0) (scalarLoadBody base width count chunk)
+          pure (vars.1.setWidth (8 * count.toNat * chunk.toNat), vars.2.1, vars.2.2)
+        pure (.Ok (data.setWidth (8 * width))))).run s := by
+  have alignment : (plat_misaligned_exception (.Load .Data) false).run s = .ok none s :=
+    scalar_alignment s false
+  cases aligned : is_aligned_vaddr (.Virtaddr base) width <;>
+    simp only [vmem_read_addr, SailME.run, PreSail.PreSailME.run, ExceptT.run_bind,
+      EStateM.run_bind, lift_sail, scalar_run_except_pure, aligned, LeanRV64DExecutable.Functions.not,
+      Bool.not_false, Bool.not_true, Bool.false_eq_true, if_false, if_true, alignment, part,
+      misaligned_order, sys_misaligned_order_decreasing]
+  all_goals
+    let loop : ExceptT (Error exception ⊕ Result (BitVec (8 * width)) ExecutionResult) SailM _ :=
+      untilFuelM count.toNat (fun a => pure a.2.1) (zeros, false, 0) (scalarLoadBody base width count chunk)
+    cases h : loop.run.run s <;>
+      unfold loop scalarLoadBody scalarChunkAddress scalarAdvance at h <;>
+      simp only [bits_of_virtaddr, Int.toNat_zero] at * <;>
+      erw [h] <;> try rfl
+  all_goals rename_i r t; cases r <;> rfl
+
+private theorem scalar_write_loop (s : MState) (base : BitVec 64) (width : Nat) (count chunk : Int)
+    (value : BitVec (8 * width))
+    (part : (split_misaligned (.Virtaddr base) width).run s = .ok (count, chunk) s) :
+    (vmem_write_addr (.Virtaddr base) width value (.Store .Data) false false false).run s =
+      (SailME.run (do
+        let (_, _, ok) ← do
+          let vars ← untilFuelM count.toNat (fun a => pure a.1)
+            (false, 0, true) (scalarStoreBody base width count chunk value)
+          pure vars
+        pure (.Ok ok))).run s := by
+  have alignment : (plat_misaligned_exception (.Store .Data) false).run s = .ok none s :=
+    scalar_alignment s true
+  cases aligned : is_aligned_vaddr (.Virtaddr base) width <;>
+    simp only [vmem_write_addr, SailME.run, PreSail.PreSailME.run, ExceptT.run_bind,
+      EStateM.run_bind, lift_sail, scalar_run_except_pure, aligned, LeanRV64DExecutable.Functions.not,
+      Bool.not_false, Bool.not_true, Bool.false_eq_true, if_false, if_true, alignment, part,
+      misaligned_order, sys_misaligned_order_decreasing]
+  all_goals
+    let loop : ExceptT (Error exception ⊕ Result Bool ExecutionResult) SailM _ :=
+      untilFuelM count.toNat (fun a => pure a.1) (false, 0, true) (scalarStoreBody base width count chunk value)
+    cases h : loop.run.run s <;>
+      unfold loop scalarStoreBody scalarChunkAddress scalarAdvance at h <;>
+      simp only [bits_of_virtaddr, Int.toNat_zero] at * <;>
+      erw [h] <;> try rfl
+  all_goals rename_i r t; cases r <;> rfl
+
+private def scalarMemoryTrap (base : BitVec 64) (chunk : Int) (stop : Nat)
+    (write : Bool) (pc : BitVec 64) : ExecutionResult :=
+  .Trap (.Machine, make_sync_exception (scalarAccessFault write) (scalarChunkAddress base chunk stop), pc)
+
+/-- Byte-level facts for the faulting chunk, not assumptions about a Sail
+execution result. Earlier chunks must satisfy `ScalarPrefix` independently. -/
+def ScalarGuardChunk (s : MState) (p : MemoryProfile) (base : BitVec 64)
+    (chunk : Int) (stop : Nat) : Prop :=
+  GuardsUnmapped p s ∧ ∃ byte,
+    InRange (scalarChunkAddress base chunk stop).toNat chunk.toNat byte ∧
+      (InRange zkvm_null_page.base.toNat zkvm_null_page.size.toNat byte ∨
+        InRange (zkvm_stack_guard p).base.toNat (zkvm_stack_guard p).size.toNat byte)
+
+/-- Any guard byte in the original nonwrapping scalar footprint is covered
+by an actual translated chunk, not merely by an abstract memory interval. -/
+theorem scalar_guard_cut_exists (s : MState) (p : MemoryProfile) (base : BitVec 64)
+    (width : Nat) (count chunk : Int) (byte : Nat)
+    (shape : ScalarFootprint s base width count chunk) (unmapped : GuardsUnmapped p s)
+    (inside : InRange base.toNat width byte)
+    (guard : InRange zkvm_null_page.base.toNat zkvm_null_page.size.toNat byte ∨
+      InRange (zkvm_stack_guard p).base.toNat (zkvm_stack_guard p).size.toNat byte) :
+    ∃ i < count.toNat, ScalarGuardChunk s p base chunk i := by
+  obtain ⟨i, cut, _, covered⟩ :=
+    scalar_split_covers_byte s (.Virtaddr base) width byte count chunk shape.split inside
+  obtain ⟨_, _, _, translated⟩ := scalar_chunk_extent s base width count chunk shape i cut
+  exact ⟨i, cut, unmapped, byte, by rw [translated]; exact covered, guard⟩
+
+private theorem scalar_guard_trap_at (s : MState) (regions : List PMA_Region)
+    (p : MemoryProfile) (base pc : BitVec 64) (chunk : Int) (stop : Nat) (write : Bool)
+    (ctl : ScalarRamControls s regions) (gap : ScalarGuardChunk s p base chunk stop)
+    (narrow : chunk.toNat < 2 ^ 64)
+    (ending : (scalarChunkAddress base chunk stop).toNat + chunk.toNat ≤ 2 ^ 64)
+    (pcStored : s.regs.get? Register.PC = some pc) :
+    let a := scalarChunkAddress base chunk stop
+    (translateAddr (.Virtaddr a) (scalarAccess write)).run s = .ok (.Ok (.Physaddr a, .PBMT_PMA, ())) s ∧
+    (phys_access_check (scalarAccess write) .PBMT_PMA .Machine (.Physaddr a)
+      chunk.toNat false).run s = .ok (some (scalarAccessFault write)) s ∧
+    (memory_exception (.Virtaddr a) (scalarAccessFault write)).run s =
+      .ok (scalarMemoryTrap base chunk stop write pc) s := by
+  obtain ⟨status, stored, mprv⟩ := ctl.status
+  obtain ⟨unmapped, byte, inside, guard⟩ := gap
+  exact ⟨scalar_translation s write _ status ctl.machine stored mprv,
+    scalar_guard_denied s p regions ctl unmapped write _ _ byte narrow ending inside guard,
+    memory_fault_reports_trap s _ _ .Machine pc ctl.machine pcStored⟩
+
+private theorem scalar_load_cut (s : MState) (p : MemoryProfile) (regions : List PMA_Region)
+    (base pc : BitVec 64) (width : Nat) (count chunk : Int) (stop : Nat)
+    (ctl : ScalarRamControls s regions)
+    (shape : ScalarFootprint s base width count chunk) (inSplit : stop ≤ count.toNat)
+    (permitted : ScalarPrefix s regions false base chunk stop)
+    (atGuard : stop < count.toNat → ScalarGuardChunk s p base chunk stop)
+    (pcStored : stop < count.toNat → s.regs.get? Register.PC = some pc) :
+    if stop = count.toNat then
+      ∃ data, (vmem_read_addr (.Virtaddr base) width (.Load .Data) false false false).run s =
+        .ok (.Ok data) s
+    else (vmem_read_addr (.Virtaddr base) width (.Load .Data) false false false).run s =
+      .ok (.Err (scalarMemoryTrap base chunk stop false pc)) s := by
+  obtain ⟨status, stored, mprv⟩ := ctl.status
+  let action := scalarLoadBody base width count chunk
+  let state := fun (i : Nat) (arg : ScalarLoadAcc count chunk) (t : MState) =>
+    ScalarCursor count i arg.2.1 arg.2.2 ∧ t = s
+  let fault : Error exception ⊕ Result (BitVec (8 * width)) ExecutionResult :=
+    .inr (.Err (scalarMemoryTrap base chunk stop false pc))
+  have progress : ∀ i < stop, ∀ arg t, state i arg t →
+      ∃ arg' t', (ExceptT.run (action arg)).run t = .ok (.ok arg') t' ∧ state (i + 1) arg' t' := by
+    rintro i hi ⟨data, finished, offset⟩ t ⟨cursor, eq⟩
+    change t = s at eq
+    subst t
+    have known : i < count.toNat := by omega
+    have offsetEq : offset = i := cursor.2.trans (Nat.min_eq_left (by omega))
+    subst offset
+    let a := scalarChunkAddress base chunk i
+    obtain ⟨positive, narrow, ending, _⟩ := scalar_chunk_extent s base width count chunk shape i known
+    obtain ⟨aligned, allowed, initialized⟩ := permitted i hi
+    obtain ⟨data', read⟩ := scalar_ram_read s regions a chunk.toNat ctl positive narrow ending
+      aligned allowed (initialized rfl)
+    have translated : (translateAddr (.Virtaddr a) (.Load .Data)).run s =
+        .ok (.Ok (.Physaddr a, .PBMT_PMA, ())) s :=
+      scalar_translation s false a status ctl.machine stored mprv
+    let next := scalarAdvance count finished i
+    let updated := (Sail.BitVec.updateSubrange (data.setWidth (8 * count.toNat * chunk.toNat))
+      (((8 * ((i : Int) + 1)) * chunk) - 1).toNat ((8 * (i : Int)) * chunk).toNat data').setWidth
+        (8 * count * chunk).toNat
+    refine ⟨(updated, next.1, next.2), s, ?_, scalar_cursor_next count i finished known cursor, rfl⟩
+    simp only [action, scalarLoadBody, PreSail.assert, if_true, ExceptT.run_bind, EStateM.run_bind,
+      lift_sail, scalar_run_pure, a] at translated read ⊢
+    erw [translated]
+    simp only [ExceptT.run_bind, EStateM.run_bind, lift_sail]
+    erw [read]
+    rfl
+  have blocked : ∀ arg t, stop < count.toNat → state stop arg t →
+      (ExceptT.run (action arg)).run t = .ok (.error fault) t := by
+    rintro ⟨data, finished, offset⟩ t early ⟨cursor, eq⟩
+    change t = s at eq
+    subst t
+    have offsetEq : offset = stop := cursor.2.trans (Nat.min_eq_left (by omega))
+    subst offset
+    let a := scalarChunkAddress base chunk stop
+    obtain ⟨_, narrow, ending, _⟩ := scalar_chunk_extent s base width count chunk shape stop early
+    obtain ⟨translated, checked, trap⟩ :=
+      scalar_guard_trap_at s regions p base pc chunk stop false ctl (atGuard early) narrow ending (pcStored early)
+    change (translateAddr (.Virtaddr a) (.Load .Data)).run s = _ at translated
+    change (phys_access_check (.Load .Data) .PBMT_PMA .Machine (.Physaddr a)
+      chunk.toNat false).run s = _ at checked
+    have denied : (mem_read (.Load .Data) .PBMT_PMA (.Physaddr a) chunk.toNat false false false).run s =
+        .ok (.Err (scalarAccessFault false)) s := by
+      rw [scalar_plain_read s status _ chunk.toNat ctl.machine stored mprv,
+        (physical_fault_short_circuits s s _ _ _ _ _ _ false false checked).1]
+    simp only [a] at translated denied trap
+    simp only [action, scalarLoadBody, PreSail.assert, if_true, ExceptT.run_bind, EStateM.run_bind,
+      lift_sail, scalar_run_pure, scalar_run_except_pure, translated, denied, trap]
+    rfl
+  have start : state 0 (zeros, false, 0) s := by
+    have ⟨pos, total⟩ := split_sizes s (.Virtaddr base) width count chunk shape.positive shape.split
+    have posCount : 0 < count := by
+      by_cases good : 0 < count
+      · exact good
+      · have := Int.mul_nonpos_of_nonpos_of_nonneg (show count ≤ 0 by omega) (Int.le_of_lt pos)
+        have := shape.positive
+        omega
+    exact ⟨⟨by simp; omega, by simp⟩, rfl⟩
+  have run := scalar_until (fun a => pure a.2.1) action state count.toNat stop fault progress
+    (fun _ _ _ valid => by rw [← valid.1.1]; rfl) blocked count.toNat 0 _ s (by omega) (by omega) inSplit start
+  by_cases done : stop = count.toNat
+  · rw [if_pos done, scalar_read_loop s base width count chunk shape.split]
+    rw [ScalarLoopResult, if_pos done] at run
+    obtain ⟨arg, t, loop, _, eq⟩ := run
+    change t = s at eq
+    subst t
+    dsimp only [action] at loop
+    refine ⟨(arg.1.setWidth (8 * count.toNat * chunk.toNat)).setWidth (8 * width), ?_⟩
+    simp only [SailME.run, PreSail.PreSailME.run, ExceptT.run_bind, EStateM.run_bind, loop,
+      scalar_run_pure, scalar_run_except_pure]
+  · rw [if_neg done, scalar_read_loop s base width count chunk shape.split]
+    rw [ScalarLoopResult, if_neg done] at run
+    obtain ⟨_, t, loop, _, eq⟩ := run
+    change t = s at eq
+    subst t
+    dsimp only [action] at loop
+    simp only [SailME.run, PreSail.PreSailME.run, ExceptT.run_bind, EStateM.run_bind, loop,
+      scalar_run_pure, fault]
+
+private def scalarStorePiece {width : Nat} (value : BitVec (8 * width)) (chunk : Int)
+    (i : Nat) : BitVec (8 * chunk.toNat) :=
+  (Sail.BitVec.extractLsb value (((8 * ((i : Int) + 1)) * chunk) - 1).toNat
+    ((8 * (i : Int)) * chunk).toNat).setWidth (8 * chunk.toNat)
+
+/-- Pure RAM image of the stores that preceded the cut. In particular a
+partially completed store is not rolled back when a later chunk faults. -/
+def scalarStorePrefix (s : MState) (base : BitVec 64) {width : Nat} (value : BitVec (8 * width))
+    (chunk : Int) : Nat → MState
+  | 0 => s
+  | i + 1 =>
+    let t := scalarStorePrefix s base value chunk i
+    {t with mem := scalarStoreMem t (scalarChunkAddress base chunk i) (scalarStorePiece value chunk i)}
+
+private theorem scalar_store_prefix_regs (s : MState) (base : BitVec 64) {width : Nat}
+    (value : BitVec (8 * width)) (chunk : Int) (i : Nat) :
+    (scalarStorePrefix s base value chunk i).regs = s.regs := by
+  induction i with
+  | zero => rfl
+  | succ i ih => exact ih
+
+private theorem scalar_controls_frame {s t : MState} {regions : List PMA_Region}
+    (regs : t.regs = s.regs) (ctl : ScalarRamControls s regions) : ScalarRamControls t regions :=
+  ⟨by simpa only [regs] using ctl.machine, by simpa only [regs] using ctl.status,
+    by simpa only [regs] using ctl.htif, by simpa only [regs] using ctl.pma, ctl.bounds⟩
+
+private theorem scalar_store_cut (s : MState) (p : MemoryProfile) (regions : List PMA_Region)
+    (base pc : BitVec 64) (width : Nat) (count chunk : Int) (stop : Nat) (value : BitVec (8 * width))
+    (ctl : ScalarRamControls s regions)
+    (shape : ScalarFootprint s base width count chunk) (inSplit : stop ≤ count.toNat)
+    (permitted : ScalarPrefix s regions true base chunk stop)
+    (atGuard : stop < count.toNat → ScalarGuardChunk s p base chunk stop)
+    (pcStored : stop < count.toNat → s.regs.get? Register.PC = some pc) :
+    (vmem_write_addr (.Virtaddr base) width value (.Store .Data) false false false).run s =
+      .ok (if stop = count.toNat then .Ok true else .Err (scalarMemoryTrap base chunk stop true pc))
+        (scalarStorePrefix s base value chunk stop) := by
+  let action := scalarStoreBody base width count chunk value
+  let state := fun (i : Nat) (arg : ScalarStoreAcc) (t : MState) =>
+    ScalarCursor count i arg.1 arg.2.1 ∧ arg.2.2 = true ∧ t = scalarStorePrefix s base value chunk i
+  let fault : Error exception ⊕ Result Bool ExecutionResult :=
+    .inr (.Err (scalarMemoryTrap base chunk stop true pc))
+  have progress : ∀ i < stop, ∀ arg t, state i arg t →
+      ∃ arg' t', (ExceptT.run (action arg)).run t = .ok (.ok arg') t' ∧ state (i + 1) arg' t' := by
+    rintro i hi ⟨finished, offset, ok⟩ t ⟨cursor, hOk, eq⟩
+    have known : i < count.toNat := by omega
+    have offsetEq : offset = i := cursor.2.trans (Nat.min_eq_left (by omega))
+    change ok = true at hOk
+    change t = scalarStorePrefix s base value chunk i at eq
+    subst offset ok t
+    let t := scalarStorePrefix s base value chunk i
+    let a := scalarChunkAddress base chunk i
+    have regs := scalar_store_prefix_regs s base value chunk i
+    have controls := scalar_controls_frame regs ctl
+    obtain ⟨status, stored, mprv⟩ := controls.status
+    obtain ⟨positive, narrow, ending, _⟩ := scalar_chunk_extent s base width count chunk shape i known
+    obtain ⟨aligned, allowed, _⟩ := permitted i hi
+    have translated : (translateAddr (.Virtaddr a) (.Store .Data)).run t =
+        .ok (.Ok (.Physaddr a, .PBMT_PMA, ())) t :=
+      scalar_translation t true a status controls.machine stored mprv
+    obtain ⟨ea, wrote⟩ := scalar_ram_write t regions a chunk.toNat (scalarStorePiece value chunk i)
+      controls positive narrow ending aligned allowed
+    let next := scalarAdvance count finished i
+    refine ⟨(next.1, next.2, true), scalarStorePrefix s base value chunk (i + 1),
+      ?_, scalar_cursor_next count i finished known cursor, rfl, rfl⟩
+    simp only [a, t, scalarStorePiece] at wrote translated ea
+    simp only [action, scalarStoreBody, PreSail.assert, is_store_conditional, beq_self_eq_true,
+      if_true, ExceptT.run_bind, EStateM.run_bind, lift_sail, scalar_run_pure,
+      translated, ea]
+    erw [wrote]
+    rfl
+  have blocked : ∀ arg t, stop < count.toNat → state stop arg t →
+      (ExceptT.run (action arg)).run t = .ok (.error fault) t := by
+    rintro ⟨finished, offset, ok⟩ t early ⟨cursor, _, eq⟩
+    have offsetEq : offset = stop := cursor.2.trans (Nat.min_eq_left (by omega))
+    subst offset t
+    let t := scalarStorePrefix s base value chunk stop
+    let a := scalarChunkAddress base chunk stop
+    have regs := scalar_store_prefix_regs s base value chunk stop
+    have controls := scalar_controls_frame regs ctl
+    have pma : pmaRegions t = pmaRegions s := by unfold pmaRegions regOr; rw [regs]
+    have gap : ScalarGuardChunk t p base chunk stop := by
+      obtain ⟨guard, byte⟩ := atGuard early
+      exact ⟨fun r mem => guard r (pma ▸ mem), byte⟩
+    obtain ⟨status, stored, mprv⟩ := controls.status
+    obtain ⟨_, narrow, ending, _⟩ := scalar_chunk_extent s base width count chunk shape stop early
+    obtain ⟨translated, checked, trap⟩ :=
+      scalar_guard_trap_at t regions p base pc chunk stop true controls gap narrow ending
+        (regs.symm ▸ pcStored early)
+    change (translateAddr (.Virtaddr a) (.Store .Data)).run t = _ at translated
+    change (phys_access_check (.Store .Data) .PBMT_PMA .Machine (.Physaddr a)
+      chunk.toNat false).run t = _ at checked
+    have denied : (mem_write_ea (.Physaddr a) chunk.toNat (.Store .Data) .PBMT_PMA false false false).run t =
+        .ok (.Err (scalarAccessFault true)) t := by
+      rw [scalar_plain_write_ea t status _ chunk.toNat controls.machine stored mprv, checked]
+    simp only [a, t] at translated denied trap
+    simp only [action, scalarStoreBody, PreSail.assert, is_store_conditional, beq_self_eq_true,
+      if_true, ExceptT.run_bind, EStateM.run_bind, lift_sail, scalar_run_pure, scalar_run_except_pure,
+      translated, denied, trap]
+    rfl
+  have start : state 0 (false, 0, true) s := by
+    have ⟨pos, total⟩ := split_sizes s (.Virtaddr base) width count chunk shape.positive shape.split
+    have posCount : 0 < count := by
+      by_cases good : 0 < count
+      · exact good
+      · have := Int.mul_nonpos_of_nonpos_of_nonneg (show count ≤ 0 by omega) (Int.le_of_lt pos)
+        have := shape.positive
+        omega
+    exact ⟨⟨by simp; omega, by simp⟩, rfl, rfl⟩
+  have run := scalar_until (fun a => pure a.1) action state count.toNat stop fault progress
+    (fun _ _ _ valid => by rw [← valid.1.1]; rfl) blocked count.toNat 0 _ s (by omega) (by omega) inSplit start
+  rw [scalar_write_loop s base width count chunk value shape.split]
+  by_cases done : stop = count.toNat
+  · rw [ScalarLoopResult, if_pos done] at run
+    rw [if_pos done]
+    obtain ⟨arg, t, loop, _, ok, rfl⟩ := run
+    dsimp only [action] at loop
+    simp only [SailME.run, PreSail.PreSailME.run, ExceptT.run_bind, EStateM.run_bind, loop,
+      scalar_run_pure, scalar_run_except_pure, ok]
+  · rw [ScalarLoopResult, if_neg done] at run
+    rw [if_neg done]
+    obtain ⟨_, t, loop, _, _, rfl⟩ := run
+    dsimp only [action] at loop
+    simp only [SailME.run, PreSail.PreSailME.run, ExceptT.run_bind, EStateM.run_bind, loop,
+      scalar_run_pure, fault]
+
+/-- Ordinary aligned and misaligned loads succeed without changing state when
+every translated chunk is readable and the bytes it actually reads are initialized. -/
+theorem scalar_load_contiguous (s : MState) (p : MemoryProfile) (regions : List PMA_Region)
+    (base : BitVec 64) (width : Nat) (count chunk : Int) (ctl : ScalarRamControls s regions)
+    (shape : ScalarFootprint s base width count chunk)
+    (permitted : ScalarPrefix s regions false base chunk count.toNat) :
+    ∃ data, (vmem_read_addr (.Virtaddr base) width (.Load .Data) false false false).run s = .ok (.Ok data) s := by
+  have h := scalar_load_cut s p regions base 0 width count chunk count.toNat ctl shape
+    (by omega) permitted (fun h => False.elim (Nat.lt_irrefl _ h)) (fun h => False.elim (Nat.lt_irrefl _ h))
+  simpa only [if_pos rfl] using h
+
+/-- An ordinary store writes all its chunks in increasing address order. It
+needs permissions, but no initialized destination bytes. -/
+theorem scalar_store_contiguous (s : MState) (p : MemoryProfile) (regions : List PMA_Region)
+    (base : BitVec 64) (width : Nat) (count chunk : Int) (value : BitVec (8 * width))
+    (ctl : ScalarRamControls s regions) (shape : ScalarFootprint s base width count chunk)
+    (permitted : ScalarPrefix s regions true base chunk count.toNat) :
+    (vmem_write_addr (.Virtaddr base) width value (.Store .Data) false false false).run s =
+      .ok (.Ok true) (scalarStorePrefix s base value chunk count.toNat) := by
+  have h := scalar_store_cut s p regions base 0 width count chunk count.toNat value ctl shape
+    (by omega) permitted (fun h => False.elim (Nat.lt_irrefl _ h)) (fun h => False.elim (Nat.lt_irrefl _ h))
+  simpa only [if_pos rfl] using h
+
+/-- A guard byte anywhere in the first denied chunk of a split load becomes
+the architectural access-fault trap, not an uninitialized-memory error. -/
+theorem scalar_load_guard (s : MState) (p : MemoryProfile) (regions : List PMA_Region)
+    (base pc : BitVec 64) (width : Nat) (count chunk : Int) (stop : Nat)
+    (ctl : ScalarRamControls s regions) (shape : ScalarFootprint s base width count chunk)
+    (cut : stop < count.toNat) (permitted : ScalarPrefix s regions false base chunk stop)
+    (gap : ScalarGuardChunk s p base chunk stop) (pcStored : s.regs.get? Register.PC = some pc) :
+    (vmem_read_addr (.Virtaddr base) width (.Load .Data) false false false).run s =
+      .ok (.Err (scalarMemoryTrap base chunk stop false pc)) s := by
+  simpa only [if_neg (Nat.ne_of_lt cut)] using
+    scalar_load_cut s p regions base pc width count chunk stop ctl shape (by omega)
+      permitted (fun _ => gap) (fun _ => pcStored)
+
+/-- A split store stops at the guard without touching its bytes. Earlier
+completed chunks remain in RAM, as prescribed by the actual Sail loop. -/
+theorem scalar_store_guard (s : MState) (p : MemoryProfile) (regions : List PMA_Region)
+    (base pc : BitVec 64) (width : Nat) (count chunk : Int) (stop : Nat) (value : BitVec (8 * width))
+    (ctl : ScalarRamControls s regions) (shape : ScalarFootprint s base width count chunk)
+    (cut : stop < count.toNat) (permitted : ScalarPrefix s regions true base chunk stop)
+    (gap : ScalarGuardChunk s p base chunk stop) (pcStored : s.regs.get? Register.PC = some pc) :
+    (vmem_write_addr (.Virtaddr base) width value (.Store .Data) false false false).run s =
+      .ok (.Err (scalarMemoryTrap base chunk stop true pc)) (scalarStorePrefix s base value chunk stop) := by
+  simpa only [if_neg (Nat.ne_of_lt cut)] using
+    scalar_store_cut s p regions base pc width count chunk stop value ctl shape (by omega)
+      permitted (fun _ => gap) (fun _ => pcStored)
+
+private theorem scalar_guard_load_exec (s : MState) (p : MemoryProfile) (regions : List PMA_Region)
+    (base pc : BitVec 64) (width : Nat) (count chunk : Int) (stop : Nat)
+    (imm : BitVec 12) (rs rd : regidx) (unsigned : Bool)
+    (ctl : ScalarRamControls s regions) (shape : ScalarFootprint s base width count chunk)
+    (cut : stop < count.toNat) (permitted : ScalarPrefix s regions false base chunk stop)
+    (gap : ScalarGuardChunk s p base chunk stop) (pcStored : s.regs.get? Register.PC = some pc)
+    (addr : (get_transformed_data_addr rs (sign_extend (m := 64) imm) (.Load .Data) width).run s =
+      .ok (.Ext_DataAddr_OK (.Virtaddr base)) s) :
+    (execute (.LOAD (imm, rs, rd, unsigned, width))).run s =
+      .ok (scalarMemoryTrap base chunk stop false pc) s := by
+  have size : (width ≤b LeanRV64DExecutable.Functions.xlen_bytes) = true := by
+    change (width ≤b (8 : Nat)) = true
+    simp [shape.scalar]
+  have read := scalar_load_guard s p regions base pc width count chunk stop ctl shape cut permitted gap pcStored
+  have memoryRun : (vmem_read rs (sign_extend (m := 64) imm) width (.Load .Data) false false false).run s =
+      .ok (.Err (scalarMemoryTrap base chunk stop false pc)) s := by
+    simp only [vmem_read, SailME.run, PreSail.PreSailME.run, ExceptT.run_bind, EStateM.run_bind,
+      lift_sail, addr, read, scalar_run_pure, scalar_run_except_pure]
+  simp only [execute, execute_LOAD, EStateM.run_bind, PreSail.assert, Int.toNat_natCast]
+  erw [size]
+  simp only [if_true, scalar_run_pure, memoryRun]
+
+private theorem scalar_guard_store_exec (s : MState) (p : MemoryProfile) (regions : List PMA_Region)
+    (base pc : BitVec 64) (width : Nat) (count chunk : Int) (stop : Nat)
+    (imm : BitVec 12) (rs rd : regidx) (value : BitVec 64)
+    (ctl : ScalarRamControls s regions) (shape : ScalarFootprint s base width count chunk)
+    (cut : stop < count.toNat) (permitted : ScalarPrefix s regions true base chunk stop)
+    (gap : ScalarGuardChunk s p base chunk stop) (pcStored : s.regs.get? Register.PC = some pc)
+    (addr : (get_transformed_data_addr rs (sign_extend (m := 64) imm) (.Store .Data) width).run s =
+      .ok (.Ext_DataAddr_OK (.Virtaddr base)) s)
+    (readValue : (rX_bits rd).run s = .ok value s) :
+    let data : BitVec (8 * width) := Sail.BitVec.extractLsb value ((width * 8 : Int) - 1).toNat 0
+    (execute (.STORE (imm, rd, rs, width))).run s =
+      .ok (scalarMemoryTrap base chunk stop true pc) (scalarStorePrefix s base data chunk stop) := by
+  let data : BitVec (8 * width) := Sail.BitVec.extractLsb value ((width * 8 : Int) - 1).toNat 0
+  have size : (width ≤b LeanRV64DExecutable.Functions.xlen_bytes) = true := by
+    change (width ≤b (8 : Nat)) = true
+    simp [shape.scalar]
+  have written := scalar_store_guard s p regions base pc width count chunk stop data ctl shape cut permitted gap pcStored
+  have memoryRun : (vmem_write rs (sign_extend (m := 64) imm) width data (.Store .Data) false false false).run s =
+      .ok (.Err (scalarMemoryTrap base chunk stop true pc)) (scalarStorePrefix s base data chunk stop) := by
+    simp only [vmem_write, SailME.run, PreSail.PreSailME.run, ExceptT.run_bind, EStateM.run_bind,
+      lift_sail, addr, written, scalar_run_pure, scalar_run_except_pure]
+  simp only [execute, execute_STORE, EStateM.run_bind, PreSail.assert, Int.toNat_natCast]
+  erw [size]
+  simp only [if_true, scalar_run_pure, readValue]
+  erw [memoryRun]
+  rfl
+
+private def scalarGuardBefore (s : MState) (previous : BitVec 64) (recognized : Bool) : MState :=
+  if recognized then
+    {s with regs := s.regs.insert Register.zkvm_misaligned_accesses (BitVec.addInt previous 1)}
+  else s
+
+private def scalarGuardPrepared (s : MState) (previous : BitVec 64)
+    (recognized increment : Bool) : MState :=
+  preparedTargetStep (scalarGuardBefore s previous recognized) increment
+
+/-- Data-memory premises refer to the state after the real instruction
+wrapper's counter update, ISA preparation and default successor write. -/
+def scalarGuardInstructionState (s : MState) (pc previous : BitVec 64)
+    (recognized increment : Bool) : MState :=
+  targetFallthrough (scalarGuardPrepared s previous recognized increment) pc
+
+/-- Ordinary, non-host-dispatched 32-bit instruction fetch and control
+premises, independent of the selected instruction's data-memory effects. -/
+structure ScalarGuardStep (s : MState) (pc previous : BitVec 64) (recognized increment : Bool)
+    (word : BitVec 32) (inst : instruction) : Prop where
+  pcStored : s.regs.get? Register.PC = some pc
+  pcAligned : Sail.BitVec.extractLsb pc 1 0 = 0#2
+  noHost : (zkvm_host_at pc).run s = .ok none s
+  running : s.regs.get? Register.zkvm_halt = some none
+  previousStored : s.regs.get? Register.zkvm_misaligned_accesses = some previous
+  recognizedRun : (zkvm_misaligned_data_access ()).run s = .ok recognized s
+  machine : s.regs.get? Register.cur_privilege = some .Machine
+  active : s.regs.get? Register.hart_state = some (.HART_ACTIVE ())
+  counter : (should_inc_minstret .Machine).run (scalarGuardBefore s previous recognized) =
+    .ok increment (scalarGuardBefore s previous recognized)
+  noInterrupt : let t := scalarGuardPrepared s previous recognized increment
+    (dispatchInterrupt .Machine).run t = .ok none t
+  fetched : let t := scalarGuardPrepared s previous recognized increment
+    (fetch ()).run t = .ok (.F_Base word) t
+  decoded : let t := scalarGuardPrepared s previous recognized increment
+    (ext_decode word).run t = .ok inst t
+  noLandingPad : (scalarGuardPrepared s previous recognized increment).regs.get? Register.elp =
+    some (landing_pad_bits_backwards .NO_LP_EXPECTED)
+  trapControls : MachineTrapControls (scalarGuardInstructionState s pc previous recognized increment)
+
+private theorem scalar_guard_before_other (s : MState) (previous : BitVec 64) (recognized : Bool)
+    (r : Register) (other : r ≠ Register.zkvm_misaligned_accesses) :
+    (scalarGuardBefore s previous recognized).regs.get? r = s.regs.get? r := by
+  cases recognized <;> simp [scalarGuardBefore, Std.ExtDHashMap.get?_insert, Ne.symm other]
+
+private theorem scalar_guard_prepared_other (s : MState) (previous : BitVec 64)
+    (recognized increment : Bool) (r : Register) (other : r ≠ Register.minstret_increment) :
+    (scalarGuardPrepared s previous recognized increment).regs.get? r =
+      (scalarGuardBefore s previous recognized).regs.get? r := by
+  change ((scalarGuardBefore s previous recognized).regs.insert Register.minstret_increment increment).get? r = _
+  simp [Std.ExtDHashMap.get?_insert, Ne.symm other]
+
+private theorem scalar_guard_instruction_other (s : MState) (pc previous : BitVec 64)
+    (recognized increment : Bool) (r : Register) (other : r ≠ Register.nextPC) :
+    (scalarGuardInstructionState s pc previous recognized increment).regs.get? r =
+      (scalarGuardPrepared s previous recognized increment).regs.get? r := by
+  change ((scalarGuardPrepared s previous recognized increment).regs.insert Register.nextPC
+    (BitVec.addInt pc 4)).get? r = _
+  simp [Std.ExtDHashMap.get?_insert, Ne.symm other]
+
+private theorem scalar_guard_context_pc (s : MState) (pc previous : BitVec 64)
+    (recognized increment : Bool) (word : BitVec 32) (inst : instruction)
+    (ctx : ScalarGuardStep s pc previous recognized increment word inst) :
+    (scalarGuardInstructionState s pc previous recognized increment).regs.get? Register.PC = some pc :=
+  (scalar_guard_instruction_other s pc previous recognized increment .PC (by decide)).trans
+    ((scalar_guard_prepared_other s previous recognized increment .PC (by decide)).trans
+      ((scalar_guard_before_other s previous recognized .PC (by decide)).trans ctx.pcStored))
+
+private theorem scalar_guard_finish (s executed : MState) (pc previous : BitVec 64)
+    (recognized increment : Bool) (word : BitVec 32) (inst : instruction) (exc : sync_exception)
+    (ctx : ScalarGuardStep s pc previous recognized increment word inst)
+    (ran : (execute inst).run (scalarGuardInstructionState s pc previous recognized increment) =
+      .ok (.Trap (.Machine, exc, pc)) executed)
+    (frame : executed.regs = (scalarGuardInstructionState s pc previous recognized increment).regs)
+    (fuel : Nat) :
+    (runFinal (fuel + 1) s).1.outcome = .fault := by
+  let pre := scalarGuardBefore s previous recognized
+  let prepared := scalarGuardPrepared s previous recognized increment
+  have preMachine : pre.regs.get? Register.cur_privilege = some .Machine :=
+    (scalar_guard_before_other s previous recognized _ (by decide)).trans ctx.machine
+  have preparedMachine : prepared.regs.get? Register.cur_privilege = some .Machine :=
+    (scalar_guard_prepared_other s previous recognized increment _ (by decide)).trans preMachine
+  have preparedPc : prepared.regs.get? Register.PC = some pc :=
+    (scalar_guard_prepared_other s previous recognized increment _ (by decide)).trans
+      ((scalar_guard_before_other s previous recognized _ (by decide)).trans ctx.pcStored)
+  have active : prepared.regs.get? Register.hart_state = some (.HART_ACTIVE ()) :=
+    (scalar_guard_prepared_other s previous recognized increment _ (by decide)).trans
+      ((scalar_guard_before_other s previous recognized _ (by decide)).trans ctx.active)
+  have activeAfter : executed.regs.get? Register.hart_state = some (.HART_ACTIVE ()) := by
+    rw [frame, scalar_guard_instruction_other s pc previous recognized increment _ (by decide)]
+    exact active
+  have flag : executed.regs.get? Register.minstret_increment = some increment := by
+    rw [frame, scalar_guard_instruction_other s pc previous recognized increment _ (by decide)]
+    change (pre.regs.insert Register.minstret_increment increment).get? Register.minstret_increment = _
+    simp [Std.ExtDHashMap.get?_insert_self]
+  have controls : MachineTrapControls executed := by
+    have c := ctx.trapControls
+    exact ⟨by simpa only [frame] using c.machine, by simpa only [frame] using c.misa,
+      by simpa only [frame] using c.delegation, by simpa only [frame] using c.status,
+      by simpa only [frame] using c.cause, by simpa only [frame] using c.vector⟩
+  have hart := run_hart_active_base prepared prepared prepared executed .Machine pc word inst
+    (.Trap (.Machine, exc, pc)) preparedMachine ctx.noInterrupt ctx.fetched ctx.decoded
+      ctx.noLandingPad preparedPc ran (fun i h => by cases h)
+  obtain ⟨trapped, delivered, trapPC, _, halt, _, _⟩ :=
+    try_step_delivers_machine_trap pre executed increment exc pc word preMachine ctx.counter active hart
+      ⟨increment, flag⟩ activeAfter controls
+  have trapHalt : trapped.regs.get? Register.zkvm_halt = some none := by
+    rw [halt, frame, scalar_guard_instruction_other s pc previous recognized increment _ (by decide),
+      scalar_guard_prepared_other s previous recognized increment _ (by decide),
+      scalar_guard_before_other s previous recognized _ (by decide)]
+    exact ctx.running
+  exact delivered_instruction_trap_is_terminal s trapped pc previous recognized fuel ctx.pcStored
+    ctx.pcAligned ctx.noHost ctx.running ctx.previousStored ctx.recognizedRun delivered trapPC trapHalt
+
+/-- A guard-overlapping RV64 load with a legal translated prefix reaches the
+wrapper's terminal fault through actual fetch, execute, and `try_step`. -/
+theorem scalar_guard_load_is_terminal (s : MState) (p : MemoryProfile) (regions : List PMA_Region)
+    (base pc previous : BitVec 64) (recognized increment : Bool) (word : BitVec 32)
+    (width : Nat) (count chunk : Int) (stop : Nat) (imm : BitVec 12) (rs rd : regidx) (unsigned : Bool)
+    (ctx : ScalarGuardStep s pc previous recognized increment word (.LOAD (imm, rs, rd, unsigned, width)))
+    (ctl : ScalarRamControls (scalarGuardInstructionState s pc previous recognized increment) regions)
+    (shape : ScalarFootprint (scalarGuardInstructionState s pc previous recognized increment) base width count chunk)
+    (cut : stop < count.toNat)
+    (permitted : ScalarPrefix (scalarGuardInstructionState s pc previous recognized increment)
+      regions false base chunk stop)
+    (gap : ScalarGuardChunk (scalarGuardInstructionState s pc previous recognized increment) p base chunk stop)
+    (addr : (get_transformed_data_addr rs (sign_extend (m := 64) imm) (.Load .Data) width).run
+      (scalarGuardInstructionState s pc previous recognized increment) = .ok (.Ext_DataAddr_OK (.Virtaddr base))
+        (scalarGuardInstructionState s pc previous recognized increment)) (fuel : Nat) :
+    (runFinal (fuel + 1) s).1.outcome = .fault := by
+  let t := scalarGuardInstructionState s pc previous recognized increment
+  have stored := scalar_guard_context_pc s pc previous recognized increment word _ ctx
+  have ran := scalar_guard_load_exec t p regions base pc width count chunk stop imm rs rd unsigned ctl
+    shape cut permitted gap stored addr
+  exact scalar_guard_finish s t pc previous recognized increment word _ _ ctx ran rfl fuel
+
+/-- A guard-overlapping RV64 store with a legal translated prefix reaches a
+terminal fault even though its earlier, permitted chunks already wrote RAM. -/
+theorem scalar_guard_store_is_terminal (s : MState) (p : MemoryProfile) (regions : List PMA_Region)
+    (base pc previous : BitVec 64) (recognized increment : Bool) (word : BitVec 32)
+    (width : Nat) (count chunk : Int) (stop : Nat) (imm : BitVec 12) (rs rd : regidx) (value : BitVec 64)
+    (ctx : ScalarGuardStep s pc previous recognized increment word (.STORE (imm, rd, rs, width)))
+    (ctl : ScalarRamControls (scalarGuardInstructionState s pc previous recognized increment) regions)
+    (shape : ScalarFootprint (scalarGuardInstructionState s pc previous recognized increment) base width count chunk)
+    (cut : stop < count.toNat)
+    (permitted : ScalarPrefix (scalarGuardInstructionState s pc previous recognized increment)
+      regions true base chunk stop)
+    (gap : ScalarGuardChunk (scalarGuardInstructionState s pc previous recognized increment) p base chunk stop)
+    (addr : (get_transformed_data_addr rs (sign_extend (m := 64) imm) (.Store .Data) width).run
+      (scalarGuardInstructionState s pc previous recognized increment) = .ok (.Ext_DataAddr_OK (.Virtaddr base))
+        (scalarGuardInstructionState s pc previous recognized increment))
+    (readValue : (rX_bits rd).run (scalarGuardInstructionState s pc previous recognized increment) =
+      .ok value (scalarGuardInstructionState s pc previous recognized increment)) (fuel : Nat) :
+    (runFinal (fuel + 1) s).1.outcome = .fault := by
+  let t := scalarGuardInstructionState s pc previous recognized increment
+  let data : BitVec (8 * width) := Sail.BitVec.extractLsb value ((width * 8 : Int) - 1).toNat 0
+  have stored := scalar_guard_context_pc s pc previous recognized increment word _ ctx
+  have ran := scalar_guard_store_exec t p regions base pc width count chunk stop imm rs rd value ctl
+    shape cut permitted gap stored addr readValue
+  exact scalar_guard_finish s (scalarStorePrefix t base data chunk stop) pc previous recognized increment
+    word _ _ ctx ran (scalar_store_prefix_regs t base data chunk stop) fuel
+
 end ZkvmRef

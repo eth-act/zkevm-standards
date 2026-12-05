@@ -104,3 +104,10 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.split_guard_subaccess_denied
 #audit_proof ZkvmRef.try_step_memory_trap_commits_pc
 #audit_proof ZkvmRef.delivered_instruction_trap_is_terminal
+#audit_proof ZkvmRef.scalar_guard_cut_exists
+#audit_proof ZkvmRef.scalar_load_contiguous
+#audit_proof ZkvmRef.scalar_store_contiguous
+#audit_proof ZkvmRef.scalar_load_guard
+#audit_proof ZkvmRef.scalar_store_guard
+#audit_proof ZkvmRef.scalar_guard_load_is_terminal
+#audit_proof ZkvmRef.scalar_guard_store_is_terminal
