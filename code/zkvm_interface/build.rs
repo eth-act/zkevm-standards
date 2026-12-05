@@ -15,6 +15,8 @@ fn main() {
         .header(&accelerators_header)
         .header(&io_header)
         .clang_arg("-std=c11")
+        // Use Clang's freestanding headers rather than a host C library.
+        .clang_arg("-ffreestanding")
         .use_core()
         .allowlist_type("zkvm_.*")
         .allowlist_var("ZKVM_.*")
