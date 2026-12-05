@@ -208,32 +208,58 @@ theorem try_step_fetch_failure (s fetched trapped : MState) (priv : Privilege)
     target_read_reg (r := Register.minstret_increment) _ _ counterStored]
   rfl
 
+private def counted (s : MState) (previous : BitVec 64) (misaligned : Bool) : MState :=
+  if misaligned then
+    {s with regs := s.regs.insert Register.zkvm_misaligned_accesses (BitVec.addInt previous 1)}
+  else s
+
 private def trapHalt (s : MState) : MState :=
   {s with regs := s.regs.insert Register.zkvm_halt (some (.ZKVM_Fault ()))}
 
-/-- The native #70 wrapper records a fault after the ISA commits the trap PC. -/
-theorem instruction_wrapper_halts_on_trap_vector (s t : MState) (retired : Bool)
-    (isa : (try_step 0 true).run s = .ok retired t)
+theorem misaligned_pc_skips_scalar_counter (s : MState) (pc : BitVec 64)
+    (pcStored : s.regs.get? Register.PC = some pc)
+    (misaligned : Sail.BitVec.extractLsb pc 1 0 ≠ 0#2) :
+    (zkvm_misaligned_data_access ()).run s = .ok false s := by
+  have bad : (Sail.BitVec.extractLsb pc 1 0 != 0#2) = true := bne_iff_ne.mpr misaligned
+  simp only [zkvm_misaligned_data_access, EStateM.run_bind,
+    target_read_reg (r := Register.PC) s pc pcStored, bad, if_true]
+  rfl
+
+/-- The wrapper increments the scalar counter exactly once, before the ISA
+step, iff its independent scalar check returns true. The trap-vector PC
+then produces a fault record, not another call or another data access. -/
+theorem instruction_wrapper_halts_on_trap_vector (s t : MState) (previous : BitVec 64)
+    (recognized retired : Bool)
+    (scalar : (zkvm_misaligned_data_access ()).run s = .ok recognized s)
+    (stored : s.regs.get? Register.zkvm_misaligned_accesses = some previous)
+    (isa : (try_step 0 true).run (counted s previous recognized) = .ok retired t)
     (trapPc : t.regs.get? Register.PC = some zkvm_trap_vector)
     (running : t.regs.get? Register.zkvm_halt = some none) :
     (zkvm_instruction_step ()).run s = .ok () (trapHalt t) := by
-  simp only [zkvm_instruction_step, EStateM.run_bind, isa,
-    target_read_reg (r := Register.PC) t _ trapPc, beq_self_eq_true, if_true,
-    zkvm_halt_with, target_read_reg (r := Register.zkvm_halt) t none running]
-  rfl
+  have writeCounter :
+      (Sail.writeReg Register.zkvm_misaligned_accesses (BitVec.addInt previous 1)).run s =
+        .ok () (counted s previous true) := rfl
+  cases recognized <;> simp only [counted, if_true, Bool.false_eq_true, if_false] at isa writeCounter <;>
+    simp only [zkvm_instruction_step, EStateM.run_bind, scalar, if_true, Bool.false_eq_true, if_false,
+      show (pure () : SailM Unit).run s = .ok () s from rfl,
+      target_read_reg (r := Register.zkvm_misaligned_accesses) s previous stored,
+      writeCounter, isa, target_read_reg (r := Register.PC) t _ trapPc, beq_self_eq_true,
+      zkvm_halt_with, target_read_reg (r := Register.zkvm_halt) t none running] <;> rfl
 
 /-- The initial misaligned-PC path cannot dispatch a host binding. A successful
 ISA trap delivery to the configured vector is a terminal guest fault. -/
-theorem misaligned_pc_trap_is_terminal (s t : MState) (pc : BitVec 64)
+theorem misaligned_pc_trap_is_terminal (s t : MState) (pc : BitVec 64) (previous : BitVec 64)
     (fuel : Nat)
     (pcStored : s.regs.get? Register.PC = some pc)
     (badPc : Sail.BitVec.extractLsb pc 1 0 ≠ 0#2)
     (running : s.regs.get? Register.zkvm_halt = some none)
+    (stored : s.regs.get? Register.zkvm_misaligned_accesses = some previous)
     (delivered : (try_step 0 true).run s = .ok false t)
     (trapPc : t.regs.get? Register.PC = some zkvm_trap_vector)
     (preHalt : t.regs.get? Register.zkvm_halt = some none) :
     (runFinal (fuel + 1) s).1.outcome = .fault := by
-  have wrapped := instruction_wrapper_halts_on_trap_vector s t false delivered trapPc preHalt
+  have wrapped := instruction_wrapper_halts_on_trap_vector s t previous false false
+    (misaligned_pc_skips_scalar_counter s pc pcStored badPc) stored delivered trapPc preHalt
   have bad : (Sail.BitVec.extractLsb pc 1 0 != 0#2) = true := bne_iff_ne.mpr badPc
   have stepped : step s = .ok (trapHalt t) := by
     unfold step runM zkvm_step
@@ -246,6 +272,51 @@ theorem misaligned_pc_trap_is_terminal (s t : MState) (pc : BitVec 64)
     simp [haltOf, regOr, trapHalt, Std.ExtDHashMap.get?_insert_self]
   simp only [runFinal, before, stepped]
   cases fuel <;> simp only [runFinal, after, Outcome.ofHalt]
+
+private def counterFetch (pc : BitVec 64) : SailM (Sail.Result (BitVec 32) ExecutionResult) :=
+  vmem_read_addr (.Virtaddr pc) 4 (.InstructionFetch ()) false false false
+
+theorem scalar_counter_ignores_failed_fetch (s t : MState) (pc : BitVec 64)
+    (pcStored : s.regs.get? Register.PC = some pc)
+    (aligned : Sail.BitVec.extractLsb pc 1 0 = 0#2)
+    (err : ExecutionResult)
+    (fetched : (counterFetch pc).run s = .ok (.Err err) t) :
+    (zkvm_misaligned_data_access ()).run s = .ok false t := by
+  have pcRead := target_read_reg (r := Register.PC) s pc pcStored
+  simp only [zkvm_misaligned_data_access, EStateM.run_bind, pcRead, aligned, bne_self_eq_false,
+    Bool.false_eq_true, if_false, counterFetch] at fetched ⊢
+  rw [fetched]
+  rfl
+
+theorem scalar_counter_uses_load_address (s t u : MState) (pc base : BitVec 64)
+    (word : BitVec 32) (imm : BitVec 12) (rs rd : regidx) (unsignedLoad : Bool) (width : Nat)
+    (pcStored : s.regs.get? Register.PC = some pc)
+    (aligned : Sail.BitVec.extractLsb pc 1 0 = 0#2)
+    (fetched : (counterFetch pc).run s = .ok (.Ok word) t)
+    (decoded : (ext_decode word).run t = .ok (.LOAD (imm, rs, rd, unsignedLoad, width)) u)
+    (baseRead : (rX_bits rs).run u = .ok base u) :
+    (zkvm_misaligned_data_access ()).run s =
+      .ok (LeanRV64DExecutable.Functions.not (is_aligned_vaddr (.Virtaddr (base + sign_extend imm)) width)) u := by
+  have pcRead := target_read_reg (r := Register.PC) s pc pcStored
+  unfold counterFetch at fetched
+  simp only [zkvm_misaligned_data_access, EStateM.run_bind, pcRead, aligned, bne_self_eq_false,
+    Bool.false_eq_true, if_false, fetched, decoded, baseRead]
+  rfl
+
+theorem scalar_counter_uses_store_address (s t u : MState) (pc base : BitVec 64)
+    (word : BitVec 32) (imm : BitVec 12) (rs value : regidx) (width : Nat)
+    (pcStored : s.regs.get? Register.PC = some pc)
+    (aligned : Sail.BitVec.extractLsb pc 1 0 = 0#2)
+    (fetched : (counterFetch pc).run s = .ok (.Ok word) t)
+    (decoded : (ext_decode word).run t = .ok (.STORE (imm, value, rs, width)) u)
+    (baseRead : (rX_bits rs).run u = .ok base u) :
+    (zkvm_misaligned_data_access ()).run s =
+      .ok (LeanRV64DExecutable.Functions.not (is_aligned_vaddr (.Virtaddr (base + sign_extend imm)) width)) u := by
+  have pcRead := target_read_reg (r := Register.PC) s pc pcStored
+  unfold counterFetch at fetched
+  simp only [zkvm_misaligned_data_access, EStateM.run_bind, pcRead, aligned, bne_self_eq_false,
+    Bool.false_eq_true, if_false, fetched, decoded, baseRead]
+  rfl
 
 /-- The native reset installs the direct trap vector and clears delegation. The
 other machine CSRs must be present: the generated handler reads them before writing. -/
@@ -513,15 +584,18 @@ private theorem target_run_dispatch (s t : MState) (pc : BitVec 64)
 
 private theorem target_run_fault (s t : MState) (pc previous : BitVec 64) (fuel : Nat)
     (running : s.regs.get? Register.zkvm_halt = some none)
+    (stored : s.regs.get? Register.zkvm_misaligned_accesses = some previous)
     (pcStored : s.regs.get? Register.PC = some pc)
     (dispatch : Sail.BitVec.extractLsb pc 1 0 ≠ 0#2 ∨ (zkvm_host_at pc).run s = .ok none s)
+    (precheck : (zkvm_misaligned_data_access ()).run s = .ok false s)
     (isa : (try_step 0 true).run s = .ok false t)
     (delivered : t.regs.get? Register.PC = some zkvm_trap_vector)
     (halt : t.regs.get? Register.zkvm_halt = some none)
     (unchanged : t.regs.get? Register.zkvm_misaligned_accesses = some previous) :
     (runFinal (fuel + 1) s).1.outcome = .fault ∧
       misalignedCount (runFinal (fuel + 1) s).2 = previous.toNat := by
-  have wrapped := instruction_wrapper_halts_on_trap_vector s t false isa delivered halt
+  have wrapped := instruction_wrapper_halts_on_trap_vector s t previous false false
+    precheck stored isa delivered halt
   have stepped := target_run_dispatch _ _ _ running pcStored dispatch wrapped
   have before : haltOf s = none := by simp [haltOf, regOr, running]
   have after : haltOf (trapHalt t) = some (.ZKVM_Fault ()) := by
@@ -536,6 +610,7 @@ private theorem target_run_continues (s t : MState) (pc next previous : BitVec 6
     (running : s.regs.get? Register.zkvm_halt = some none)
     (pcStored : s.regs.get? Register.PC = some pc)
     (host : (zkvm_host_at pc).run s = .ok none s)
+    (precheck : (zkvm_misaligned_data_access ()).run s = .ok false s)
     (isa : (try_step 0 true).run s = .ok false t)
     (committed : t.regs.get? Register.PC = some next)
     (notVector : next ≠ zkvm_trap_vector)
@@ -545,8 +620,8 @@ private theorem target_run_continues (s t : MState) (pc next previous : BitVec 6
       haltOf t = none ∧ misalignedCount t = previous.toNat := by
   have skip : (next == zkvm_trap_vector) = false := beq_eq_false_iff_ne.mpr notVector
   have wrapped : (zkvm_instruction_step ()).run s = .ok () t := by
-    simp only [zkvm_instruction_step, EStateM.run_bind, isa, target_read_reg _ _ committed, skip,
-      Bool.false_eq_true, if_false, target_run_pure]
+    simp only [zkvm_instruction_step, EStateM.run_bind, precheck, Bool.false_eq_true, if_false,
+      target_run_pure, isa, target_read_reg _ _ committed, skip]
   have stepped := target_run_dispatch _ _ _ running pcStored (.inr host) wrapped
   refine ⟨stepped, ?_, ?_, ?_⟩
   · have before : haltOf s = none := by simp [haltOf, regOr, running]
@@ -558,6 +633,7 @@ private theorem native_fetch_failure_fault (s : MState) (pc faultAddress previou
     (err : ExceptionType) (increment : Bool) (fuel : Nat)
     (pcStored : s.regs.get? Register.PC = some pc)
     (dispatch : Sail.BitVec.extractLsb pc 1 0 ≠ 0#2 ∨ (zkvm_host_at pc).run s = .ok none s)
+    (precheck : (zkvm_misaligned_data_access ()).run s = .ok false s)
     (running : s.regs.get? Register.zkvm_halt = some none)
     (counter : s.regs.get? Register.zkvm_misaligned_accesses = some previous)
     (machine : s.regs.get? Register.cur_privilege = some .Machine)
@@ -596,7 +672,7 @@ private theorem native_fetch_failure_fault (s : MState) (pc faultAddress previou
     simpa [committed, next, preDef, target_get_put_other] using flagFrame
   have isa := try_step_fetch_failure s pre next .Machine increment faultAddress zkvm_trap_vector err machine
     permission preActive hart handler nextActive nextPc flag
-  exact target_run_fault _ _ _ _ _ running pcStored dispatch isa (target_get_put_self ..)
+  exact target_run_fault _ _ _ _ _ running counter pcStored dispatch precheck isa (target_get_put_self ..)
     (by simpa [committed, next, preDef, target_get_put_other, running] using haltFrame)
     (by simpa [committed, next, preDef, target_get_put_other, counter] using countFrame)
 
@@ -638,16 +714,20 @@ theorem misaligned_fetch_delivers_terminal_fault (s : MState) (pc previous : Bit
     change (targetPut s Register.minstret_increment increment).regs.get? Register.PC = _
     simpa [target_get_put_other] using pcStored
   exact native_fetch_failure_fault s pc pc previous (.E_Fetch_Addr_Align ()) increment fuel pcStored
-    (.inl wrapperBad) running counter machine permission active controls noInterrupt
+    (.inl wrapperBad) (misaligned_pc_skips_scalar_counter _ _ pcStored wrapperBad)
+    running counter machine permission active controls noInterrupt
     (fetch_misaligned _ _ prePc uncompressed (bad_fetch_bits pc wrapperBad))
 
-/-- An aligned, unbound PC with an ISA fetch exception also reaches the real
-trap vector; it is not counted as scalar work.
+/-- An aligned, unbound PC with a failed scalar probe and an ordinary ISA fetch
+exception also reaches the real trap vector; it is not counted as scalar work.
 The fetch address can be the second halfword rather than the instruction PC. -/
 theorem aligned_fetch_exception_is_terminal (s : MState) (pc faultAddress previous : BitVec 64)
-    (err : ExceptionType) (increment : Bool) (fuel : Nat)
+    (err : ExceptionType) (probeErr : ExecutionResult) (increment : Bool) (fuel : Nat)
     (pcStored : s.regs.get? Register.PC = some pc)
+    (aligned : Sail.BitVec.extractLsb pc 1 0 = 0#2)
     (unbound : (zkvm_host_at pc).run s = .ok none s)
+    (probeFailure : (vmem_read_addr (.Virtaddr pc) 4 (.InstructionFetch ()) false false false).run s =
+      .ok (.Err probeErr) s)
     (running : s.regs.get? Register.zkvm_halt = some none)
     (counter : s.regs.get? Register.zkvm_misaligned_accesses = some previous)
     (machine : s.regs.get? Register.cur_privilege = some .Machine)
@@ -661,6 +741,7 @@ theorem aligned_fetch_exception_is_terminal (s : MState) (pc faultAddress previo
     (runFinal (fuel + 1) s).1.outcome = .fault ∧
       misalignedCount (runFinal (fuel + 1) s).2 = previous.toNat :=
   native_fetch_failure_fault s pc faultAddress previous err increment fuel pcStored (.inr unbound)
+    (scalar_counter_ignores_failed_fetch _ _ _ pcStored aligned probeErr probeFailure)
     running counter machine permission active controls noInterrupt fetched
 
 /-- RV64I control transfers whose target is checked by the native step, with
@@ -688,6 +769,17 @@ def NativeTarget.reads (c : NativeTarget) (s : MState) (left right : BitVec 64) 
     (rX_bits rs1).run s = .ok left s ∧ (rX_bits rs2).run s = .ok right s
   | .jal _ _ => True
   | .jalr _ rs1 _ => (rX_bits rs1).run s = .ok left s
+
+private theorem control_counter_precheck (s : MState) (pc : BitVec 64) (word : BitVec 32)
+    (c : NativeTarget) (stored : s.regs.get? Register.PC = some pc)
+    (aligned : Sail.BitVec.extractLsb pc 1 0 = 0#2)
+    (probe : (counterFetch pc).run s = .ok (.Ok word) s)
+    (decode : (ext_decode word).run s = .ok c.instruction s) :
+    (zkvm_misaligned_data_access ()).run s = .ok false s := by
+  unfold counterFetch at probe
+  simp only [zkvm_misaligned_data_access, EStateM.run_bind, target_read_reg _ _ stored,
+    aligned, bne_self_eq_false, Bool.false_eq_true, if_false, probe, decode]
+  cases c <;> rfl
 
 private theorem control_exec_traps (s : MState) (c : NativeTarget)
     (pc next a b target : BitVec 64)
@@ -726,8 +818,9 @@ private theorem control_exec_traps (s : MState) (c : NativeTarget)
     exact jalr_halfword_traps _ _ _ _ _ _ _ _ landingOff zcaOff reads nextPc currentPc machine
       (bitOne.symm.trans half)
 
-/-- Local fetch/control premises at a native instruction boundary. Neither
-the fetch nor the generated decode premise asserts a step or guest result. -/
+/-- Local fetch/control premises at a native instruction boundary. The two
+fetches are the wrapper's scalar probe and the ISA fetch, respectively;
+neither premise asserts a step or guest result. -/
 structure NativeTargetBoundary (s : MState) (c : NativeTarget) (pc previous : BitVec 64)
     (increment : Bool) (word : BitVec 32) : Prop where
   machine : s.regs.get? Register.cur_privilege = some .Machine
@@ -735,9 +828,13 @@ structure NativeTargetBoundary (s : MState) (c : NativeTarget) (pc previous : Bi
   running : s.regs.get? Register.zkvm_halt = some none
   count : s.regs.get? Register.zkvm_misaligned_accesses = some previous
   pcStored : s.regs.get? Register.PC = some pc
+  aligned : Sail.BitVec.extractLsb pc 1 0 = 0#2
   unbound : (zkvm_host_at pc).run s = .ok none s
   permission : (should_inc_minstret .Machine).run s = .ok increment s
   landing : s.regs.get? Register.elp = some (landing_pad_bits_backwards .NO_LP_EXPECTED)
+  probe : (vmem_read_addr (.Virtaddr pc) 4 (.InstructionFetch ()) false false false).run s =
+    .ok (.Ok word) s
+  probeDecode : (ext_decode word).run s = .ok c.instruction s
   noInterrupt : let pre := preparedTargetStep s increment
     (dispatchInterrupt .Machine).run pre = .ok none pre
   fetch : let pre := preparedTargetStep s increment
@@ -789,8 +886,10 @@ theorem native_control_halfword_fault (s : MState) (c : NativeTarget)
     try_step_delivers_machine_trap s ready increment exc pc word boundary.machine boundary.permission
       preActive atHart ⟨increment, control_get_fallthrough (by decide) (target_get_put_self ..) pc⟩
       (control_get_fallthrough (by decide) preActive pc) controls
-  exact target_run_fault s after pc previous fuel boundary.running boundary.pcStored
-    (.inr boundary.unbound) stepped delivered
+  exact target_run_fault s after pc previous fuel boundary.running boundary.count boundary.pcStored
+    (.inr boundary.unbound)
+    (control_counter_precheck _ _ _ _ boundary.pcStored boundary.aligned boundary.probe boundary.probeDecode)
+    stepped delivered
     (haltFrame.trans (control_get_fallthrough (by decide)
       (control_get_pre (by decide) boundary.running increment) pc))
     (countFrame.trans (control_get_fallthrough (by decide)
@@ -938,6 +1037,7 @@ theorem native_control_continues (s : MState) (c : NativeTarget)
         (control_get_pre (by decide) retiredStored increment) pc))
   obtain ⟨one, continued, running, count⟩ :=
     target_run_continues s after pc _ previous fuel boundary.running boundary.pcStored boundary.unbound
+      (control_counter_precheck _ _ _ _ boundary.pcStored boundary.aligned boundary.probe boundary.probeDecode)
       stepped delivered notVector
       (haltAfter.trans (haltFrame.trans (control_get_fallthrough (by decide)
         (control_get_pre (by decide) boundary.running increment) pc)))
