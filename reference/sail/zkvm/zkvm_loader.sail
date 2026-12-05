@@ -245,6 +245,7 @@ function zkvm_seg_perm(flags : bits(32)) -> zkvm_perm =
   else ZKVM_PERM_R
 
 let zkvm_page : int = 4096
+let zkvm_address_limit : int = 18446744073709551616 // 2^64
 
 // `ps` with the pages first ..= last removed.
 val zkvm_unpaint : (list(zkvm_pages), int, int) -> list(zkvm_pages)
@@ -273,6 +274,7 @@ function zkvm_paint(ps : list(zkvm_pages), base : int, size : int, perm : zkvm_p
     struct { first = first, last = last, perm = perm, painter = painter } :: zkvm_unpaint(ps, first, last)
   }
 
+// [LAY1]
 // Paint every range of `rs` read-write: the regions where segments may be placed.
 val zkvm_paint_all : (list(zkvm_pages), list(zkvm_range)) -> list(zkvm_pages)
 function zkvm_paint_all(ps, rs) =
@@ -280,6 +282,14 @@ function zkvm_paint_all(ps, rs) =
     [||] => ps,
     r :: rest =>
       zkvm_paint_all(zkvm_paint(ps, unsigned(r.base), unsigned(r.size), ZKVM_PERM_RW, ZKVM_PAINT_RAM), rest),
+  }
+
+// The run containing page `pg`, if any.
+val zkvm_page_at : (list(zkvm_pages), int) -> option(zkvm_pages)
+function zkvm_page_at(ps, pg) =
+  match ps {
+    [||] => None(),
+    p :: rest => if p.first <= pg & pg <= p.last then Some(p) else zkvm_page_at(rest, pg),
   }
 
 // Insert a run into a list sorted by first page.
@@ -328,6 +338,30 @@ struct zkvm_image = {
 function zkvm_is_load(ph : zkvm_phdr) -> bool = ph.ptype == ZKVM_PT_LOAD
 function zkvm_is_exec(ph : zkvm_phdr) -> bool = (ph.flags & ZKVM_PF_X) != zeros()
 
+// Both endpoints of a span must fit, including for empty ELF program headers.
+function zkvm_span_in_space(space : zkvm_address_space, base : int, size : int) -> bool =
+  0 <= size & unsigned(space.base) <= base & base + size <= space.limit
+
+function zkvm_space_valid(space : zkvm_address_space) -> bool =
+  unsigned(space.base) < space.limit & space.limit <= zkvm_address_limit
+
+// An empty profile range maps nothing.
+function zkvm_range_in_space(space : zkvm_address_space, r : zkvm_range) -> bool =
+  r.size == zeros() | zkvm_span_in_space(space, unsigned(r.base), unsigned(r.size))
+
+val zkvm_memory_in_space : (zkvm_address_space, list(zkvm_range)) -> bool
+function zkvm_memory_in_space(space, ranges) =
+  match ranges {
+    [||] => true,
+    r :: rest => zkvm_range_in_space(space, r) & zkvm_memory_in_space(space, rest),
+  }
+
+function zkvm_profile_bounds_valid(p : zkvm_memory_profile) -> bool =
+  zkvm_space_valid(p.address_space) &
+  zkvm_range_in_space(p.address_space, p.input) &
+  zkvm_range_in_space(p.address_space, p.stack) &
+  zkvm_memory_in_space(p.address_space, p.memory)
+
 val zkvm_loads : list(zkvm_phdr) -> list(zkvm_phdr)
 function zkvm_loads(phs) =
   match phs {
@@ -352,8 +386,7 @@ function zkvm_check_segments(p, size, phs) =
       // [ELF14]
       else if emod_int(ph.vaddr, 4) != 0 then Some("segment " ^ h ^ ": p_vaddr not 4-byte aligned")
       // [ELF13]
-      else if not(unsigned(space.base) <= ph.vaddr &
-                  ph.vaddr + ph.memsz <= unsigned(space.base) + unsigned(space.size)) then
+      else if not(zkvm_span_in_space(space, ph.vaddr, ph.memsz)) then
         Some("segment " ^ h ^ ": outside the addressable space")
       // [ELF17]
       else if (ph.flags & ZKVM_PF_W) != zeros() & zkvm_is_exec(ph) then
@@ -437,13 +470,34 @@ function zkvm_exec_undecodable(b, phs) =
     },
   }
 
-// Paint each non-empty segment's pages with its permission.
-val zkvm_paint_segments : (list(zkvm_pages), list(zkvm_phdr)) -> list(zkvm_pages)
+// [LAY1] segments must lie in the profile's memory regions
+// Paint each non-empty segment's pages over memory pages, checking each page in increasing order:
+// it must be memory or already hold a segment with the same permission.
+val zkvm_paint_segments : (list(zkvm_pages), list(zkvm_phdr)) -> result(list(zkvm_pages), string)
 function zkvm_paint_segments(ps, phs) =
   match phs {
-    [||] => ps,
-    ph :: rest =>
-      zkvm_paint_segments(zkvm_paint(ps, ph.vaddr, ph.memsz, zkvm_seg_perm(ph.flags), ZKVM_PAINT_SEGMENT), rest),
+    [||] => Ok(ps),
+    ph :: rest => if ph.memsz == 0 then zkvm_paint_segments(ps, rest) else {
+      let perm = zkvm_seg_perm(ph.flags);
+      let first = ediv_int(ph.vaddr, zkvm_page);
+      let last = ediv_int(ph.vaddr + ph.memsz - 1, zkvm_page);
+      foreach (pg from first to last) {
+        let ok : bool = match zkvm_page_at(ps, pg) {
+          Some(q) => q.painter == ZKVM_PAINT_RAM | (q.painter == ZKVM_PAINT_SEGMENT & q.perm == perm),
+          None() => false,
+        };
+        if not(ok) then {
+          let shared : bool = match zkvm_page_at(ps, pg) {
+            Some(q) => q.painter == ZKVM_PAINT_SEGMENT,
+            None() => false,
+          };
+          let at = hex_str(pg * zkvm_page);
+          if shared then return Err("page " ^ at ^ " shared by segments with different permissions")
+          else return Err("segment page " ^ at ^ " outside memory")
+        }
+      };
+      zkvm_paint_segments(zkvm_paint(ps, ph.vaddr, ph.memsz, perm, ZKVM_PAINT_SEGMENT), rest)
+    },
   }
 
 // Validate an ELF against the memory profile and compute its memory map. The checks run in a
@@ -451,6 +505,7 @@ function zkvm_paint_segments(ps, phs) =
 val zkvm_validate : forall 'len, 'len >= 0.
   (zkvm_memory_profile, vector('len, bits(8))) -> result(zkvm_image, string)
 function zkvm_validate(p, b) = {
+  if not(zkvm_profile_bounds_valid(p)) then return Err("invalid profile address bounds");
   let size = length(b);
   // Header.
   // [ELF2][ELF31][ELF32] each check rejects before any machine state exists; e_flags is not read.
@@ -495,6 +550,9 @@ function zkvm_validate(p, b) = {
   ps = zkvm_paint(ps, unsigned(p.stack.base), unsigned(p.stack.size), ZKVM_PERM_RW, ZKVM_PAINT_STACK);
   // Use the same address order as the overlap check. Two byte-disjoint segments can
   // still touch the same page, so painting in program-header order is not invariant.
-  ps = zkvm_paint_segments(ps, sorted_loads);
+  match zkvm_paint_segments(ps, sorted_loads) {
+    Ok(ps') => ps = ps',
+    Err(m) => return Err(m),
+  };
   Ok(struct { elf = elf, regions = zkvm_regions_of(zkvm_sort_pages(ps)) })
 }

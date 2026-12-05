@@ -62,6 +62,8 @@ def linker_script(profile, out):
         "@TEXT_FLAGS@": str({"x": 1, "rx": 5}[prof["exec_perm"]]),
         "@RAM_BASE@": ram["base"],
         "@RAM_END@": hex(int(ram["base"], 16) + int(ram["size"], 16)),
+        "@STACK_BASE@": prof["stack"]["base"],
+        "@STACK_END@": hex(int(prof["stack"]["base"], 16) + int(prof["stack"]["size"], 16)),
     }
     text = (STUBLIB / "link.ld.in").read_text()
     for key, value in subst.items():
@@ -233,6 +235,54 @@ def exec_decodes(profile, elf):
            f"exit {r.returncode} printed {r.stdout.strip()!r}{r.stderr.strip()!r}")
 
 
+def address_space_endpoints():
+    """Run an ELF whose final BSS byte is 2**64 - 1, then extend it one byte past the top."""
+    workdir = BUILD / "address-space"
+    workdir.mkdir(parents=True, exist_ok=True)
+    stubs_src, stubs, ld = (workdir / name for name in ("stubs.S", "stubs.o", "link.ld"))
+    stub_library(stubs_src)
+    linker_script("reference-x", ld)
+    subprocess.run([CC, *CFLAGS, "-c", str(stubs_src), "-o", str(stubs)], check=True)
+    elf = workdir / "guest.elf"
+    link(STUBLIB / "address-space.c", ld, [stubs], elf)
+
+    top = 1 << 64
+    data = bytearray(elf.read_bytes())
+    rw = phdr_offsets(data)[2]  # The template's data PT_LOAD, empty in this guest.
+    # ELF64 PT_LOAD: append one file byte followed by three zero-filled bytes.
+    data.extend(b"\0" * (-len(data) % 4))
+    struct.pack_into("<IIQQQQQQ", data, rw, 1, 6, len(data), top - 4, 0, 1, 4, 4)
+    data.append(0xA5)
+    elf.write_bytes(data)
+    overrun = workdir / "overrun.elf"
+    struct.pack_into("<Q", data, rw + 40, 5)
+    overrun.write_bytes(data)
+
+    profile = json.loads(profile_path("reference-x").read_text())
+    profile["address_space"]["size"] = hex(top)
+    profile["memory"].append({"base": hex(top - 4096), "size": hex(4096)})
+    full = workdir / "full.json"
+    full.write_text(json.dumps(profile))
+    profile["memory"][-1]["size"] = hex(4097)
+    invalid = workdir / "invalid.json"
+    invalid.write_text(json.dumps(profile))
+    input_path = workdir / "input.bin"
+    input_path.write_bytes(b"")
+
+    def check(name, prof, binary, code, stdout, *flags):
+        r = subprocess.run([str(ZKVM_RUN), *flags, str(prof), str(binary), str(input_path), "1000"],
+                           capture_output=True, text=True)
+        report(name, (r.returncode, r.stdout.strip()) == (code, stdout),
+               f"exit {r.returncode} printed {r.stdout.strip()!r}{r.stderr.strip()!r}")
+
+    success = "outcome=success output= misaligned=0"
+    check("address-space last byte", full, elf, 0, success)
+    check("address-space last byte with canaries", full, elf, 0, success, "--canary")
+    check("address-space PT_LOAD overrun", full, overrun, 2,
+          "REJECT segment 0xfffffffffffffffc: outside the addressable space")
+    check("address-space profile range overrun", invalid, elf, 2, "REJECT invalid profile address bounds")
+
+
 def check_admission(name, data, expected, profile):
     directory = BUILD / "admission"
     directory.mkdir(parents=True, exist_ok=True)
@@ -279,8 +329,8 @@ def elf_image_cases():
 
 
 def same_page_order():
-    # This image only fetches the instruction. A failed fetch produces `fault`;
-    # the self-jump never terminates within the four-instruction budget.
+    # Byte-disjoint loads with different permissions cannot share a mapped page
+    # under the native layout, regardless of program-header order.
     base = 0x80000000
     header = struct.pack("<16sHHIQQQIHHHHHH", b"\x7fELF\x02\x01\x01",
                          2, 243, 1, base + 4, 64, 0, 0, 64, 56, 2, 0, 0, 0)
@@ -289,8 +339,9 @@ def same_page_order():
     data = struct.pack(phdr, 1, 4, payload, base, base, 4, 4, 4)
     text = struct.pack(phdr, 1, 1, payload + 4, base + 4, base + 4, 4, 4, 4)
     words = struct.pack("<II", 0x10203040, 0x0000006f)  # data; jal x0, 0
-    accepted("same-page-text-first", header + text + data + words, "lean_out_of_fuel", b"", fuel=4)
-    accepted("same-page-data-first", header + data + text + words, "lean_out_of_fuel", b"", fuel=4)
+    message = "page 0x80000000 shared by segments with different permissions"
+    rejection("same-page-text-first", header + text + data + words, message)
+    rejection("same-page-data-first", header + data + text + words, message)
 
 
 def run_boundaries():
@@ -350,6 +401,10 @@ def main():
     rejection("outside", patched(both(phdr_field(0, 16, "<Q", lambda v: 0x200000000),
                                       phdr_field(0, 24, "<Q", lambda v: 0x200000000))),
               "segment 0x200000000: outside the addressable space")
+    rejection("segment-in-input", patched(both(phdr_field(2, 16, "<Q", lambda v: 0x40000000),
+                                               phdr_field(2, 24, "<Q", lambda v: 0x40000000))),
+              "segment page 0x40000000 outside memory")
+    address_space_endpoints()
     exec_decodes("reference-x", BUILD / "reference-x" / "echo.elf")
     elf_image_cases()
     same_page_order()

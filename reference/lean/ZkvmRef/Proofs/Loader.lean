@@ -366,8 +366,7 @@ theorem installer_segment_phase {len : Nat} (profile : MemoryProfile) (img : Ima
     simp [Std.ExtDHashMap.get?_insert, beq_iff_eq]
 
 private theorem validated_segment_extents {len : Nat} (p : MemoryProfile) (file : Vector (BitVec 8) len)
-    (img : Image) (valid : zkvm_validate p file = .Ok img)
-    (addressTop : p.address_space.base.toNat + p.address_space.size.toNat ≤ 2 ^ 64) :
+    (img : Image) (valid : zkvm_validate p file = .Ok img) :
     ∀ h ∈ img.elf.phdrs, h.ptype = 1 → SegmentExtent h := by
   intro h present load
   have admitted := (validated_elf_fields p file img valid).1
@@ -375,20 +374,20 @@ private theorem validated_segment_extents {len : Nat} (p : MemoryProfile) (file 
     rw [← validated_load_headers p file img valid]
     exact List.mem_filter.mpr ⟨present, by simp [load]⟩
   have signedSize := (admitted_load_payload_in_file p file admitted h member).2.1
-  obtain ⟨size, _, _, base, ending, _, _⟩ := admitted.2.1 h member
+  obtain ⟨size, _, _, ⟨_, base, ending⟩, _, _⟩ := admitted.2.1 h member
+  have limit := (profile_ranges_within p (validated_profile_bounds p file img valid)).2.1
   exact ⟨by omega, signedSize, size, by omega⟩
 
 /-- In the actual installed machine, a byte in a load's half-open range is
 the selected file byte or zero in its BSS tail, independent of prior memory. -/
 theorem installed_load_byte {len : Nat} (p : MemoryProfile) (file : Vector (BitVec 8) len)
     (img : Image) (valid : zkvm_validate p file = .Ok img) (start final : MState)
-    (addressTop : p.address_space.base.toNat + p.address_space.size.toNat ≤ 2 ^ 64)
     (installed : (zkvm_install p img file).run start = .ok () final)
     (h : zkvm_phdr) (present : h ∈ img.elf.phdrs) (load : h.ptype = 1)
     (offset : Nat) (inside : offset < h.memsz.toNat) :
     final.mem[h.vaddr.toNat + offset]? =
       some (if offset < h.filesz.toNat then elfByte file (h.offset + offset) else 0) := by
-  have extents := validated_segment_extents p file img valid addressTop
+  have extents := validated_segment_extents p file img valid
   have sizes (h : zkvm_phdr) (member : h ∈ img.elf.phdrs) (type : h.ptype = 1) :=
     let e := extents h member type
     And.intro e.2.1 e.2.2.1
@@ -449,7 +448,6 @@ theorem installed_observations_permutation {len : Nat} (p : MemoryProfile)
     (entry : elfWord a 24 8 = elfWord b 24 8) (perm : img.elf.phdrs.Perm other.elf.phdrs)
     (payload : ∀ h ∈ img.elf.phdrs, h.ptype = 1 → ∀ i : Nat, i < h.filesz.toNat →
       elfByte a (h.offset + i) = elfByte b (h.offset + i))
-    (addressTop : p.address_space.base.toNat + p.address_space.size.toNat ≤ 2 ^ 64)
     (install₁ : (zkvm_install p img a).run start = .ok () final₁)
     (install₂ : (zkvm_install p other b).run start = .ok () final₂) :
     final₁.mem = final₂.mem ∧ pc final₁ = pc final₂ ∧ pmaRegions final₁ = pmaRegions final₂ := by
@@ -462,8 +460,8 @@ theorem installed_observations_permutation {len : Nat} (p : MemoryProfile)
   cases accepted
   have setup : imageSetup p img = imageSetup p other := by
     simp only [imageSetup, sameEntry, sameRegions]
-  have ex₁ := validated_segment_extents p a img valid₁ addressTop
-  have ex₂ := validated_segment_extents p b other valid₂ addressTop
+  have ex₁ := validated_segment_extents p a img valid₁
+  have ex₂ := validated_segment_extents p b other valid₂
   have sizes {hs : List zkvm_phdr} (ex : ∀ h ∈ hs, h.ptype = 1 → SegmentExtent h)
       (h : zkvm_phdr) (member : h ∈ hs) (type : h.ptype = 1) :=
     let e := ex h member type
@@ -514,7 +512,6 @@ private theorem read_mem_matches (s : MState) (base : Nat) (expected : ByteArray
 loads and successful installation. The profile top is a mathematical end. -/
 theorem installed_segments_loaded (p : MemoryProfile) (bytes : ByteArray) (img : Image)
     (valid : validate p bytes = .ok img) (start final : MState)
-    (addressTop : p.address_space.base.toNat + p.address_space.size.toNat ≤ 2 ^ 64)
     (installed : install p img bytes start = .ok final) :
     SegmentsLoaded bytes img final := by
   have accepted : zkvm_validate p (byteVector bytes) = .Ok img := by
@@ -551,7 +548,7 @@ theorem installed_segments_loaded (p : MemoryProfile) (bytes : ByteArray) (img :
   rw [← segmentSize]
   apply read_mem_matches
   intro i inside
-  have readByte := installed_load_byte p (byteVector bytes) img accepted start final addressTop installed'
+  have readByte := installed_load_byte p (byteVector bytes) img accepted start final installed'
     h present load' i (by rwa [segmentSize] at inside)
   rw [readByte, Option.map_some]
   have isSize : (bytes.data.extract h.offset.toNat (h.offset.toNat + h.filesz.toNat)).size =
