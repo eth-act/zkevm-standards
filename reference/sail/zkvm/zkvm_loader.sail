@@ -245,6 +245,7 @@ function zkvm_seg_perm(flags : bits(32)) -> zkvm_perm =
   else ZKVM_PERM_R
 
 let zkvm_page : int = 4096
+let zkvm_address_limit : int = 18446744073709551616 // 2^64
 
 // `ps` with the pages first ..= last removed.
 val zkvm_unpaint : (list(zkvm_pages), int, int) -> list(zkvm_pages)
@@ -348,6 +349,30 @@ struct zkvm_image = {
 function zkvm_is_load(ph : zkvm_phdr) -> bool = ph.ptype == ZKVM_PT_LOAD
 function zkvm_is_exec(ph : zkvm_phdr) -> bool = (ph.flags & ZKVM_PF_X) != zeros()
 
+// Both endpoints of a span must fit, including for empty ELF program headers.
+function zkvm_span_in_space(space : zkvm_address_space, base : int, size : int) -> bool =
+  0 <= size & unsigned(space.base) <= base & base + size <= space.limit
+
+function zkvm_space_valid(space : zkvm_address_space) -> bool =
+  unsigned(space.base) < space.limit & space.limit <= zkvm_address_limit
+
+// An empty profile range maps nothing.
+function zkvm_range_in_space(space : zkvm_address_space, r : zkvm_range) -> bool =
+  r.size == zeros() | zkvm_span_in_space(space, unsigned(r.base), unsigned(r.size))
+
+val zkvm_memory_in_space : (zkvm_address_space, list(zkvm_range)) -> bool
+function zkvm_memory_in_space(space, ranges) =
+  match ranges {
+    [||] => true,
+    r :: rest => zkvm_range_in_space(space, r) & zkvm_memory_in_space(space, rest),
+  }
+
+function zkvm_profile_bounds_valid(p : zkvm_memory_profile) -> bool =
+  zkvm_space_valid(p.address_space) &
+  zkvm_range_in_space(p.address_space, p.input) &
+  zkvm_range_in_space(p.address_space, p.stack) &
+  zkvm_memory_in_space(p.address_space, p.memory)
+
 val zkvm_loads : list(zkvm_phdr) -> list(zkvm_phdr)
 function zkvm_loads(phs) =
   match phs {
@@ -372,8 +397,7 @@ function zkvm_check_segments(p, size, phs) =
       // [ELF14]
       else if emod_int(ph.vaddr, 4) != 0 then Some("segment " ^ h ^ ": p_vaddr not 4-byte aligned")
       // [ELF13]
-      else if not(unsigned(space.base) <= ph.vaddr &
-                  ph.vaddr + ph.memsz <= unsigned(space.base) + unsigned(space.size)) then
+      else if not(zkvm_span_in_space(space, ph.vaddr, ph.memsz)) then
         Some("segment " ^ h ^ ": outside the addressable space")
       // [ELF17]
       else if (ph.flags & ZKVM_PF_W) != zeros() & zkvm_is_exec(ph) then
@@ -492,6 +516,7 @@ function zkvm_paint_segments(ps, phs) =
 val zkvm_validate : forall 'len, 'len >= 0.
   (zkvm_memory_profile, vector('len, bits(8))) -> result(zkvm_image, string)
 function zkvm_validate(p, b) = {
+  if not(zkvm_profile_bounds_valid(p)) then return Err("invalid profile address bounds");
   let size = length(b);
   // Header.
   // [ELF2][ELF31][ELF32] each check rejects before any machine state exists; e_flags is not read.
@@ -517,7 +542,8 @@ function zkvm_validate(p, b) = {
   let loads = zkvm_loads(phdrs);
   // Segments.
   match zkvm_check_segments(p, size, loads) { Some(m) => return Err(m), None() => () };
-  match zkvm_first_overlap(zkvm_sorted_nonempty(loads)) { Some(m) => return Err(m), None() => () };
+  let sorted_loads = zkvm_sorted_nonempty(loads);
+  match zkvm_first_overlap(sorted_loads) { Some(m) => return Err(m), None() => () };
   // Entry point.
   // [ELF25]
   if emod_int(elf.entry, 4) != 0 then return Err("e_entry not 4-byte aligned");
@@ -533,7 +559,9 @@ function zkvm_validate(p, b) = {
   ps = zkvm_paint(ps, unsigned(p.input.base), unsigned(p.input.size), ZKVM_PERM_R, ZKVM_PAINT_INPUT);
   ps = zkvm_paint_all(ps, p.memory);
   ps = zkvm_paint(ps, unsigned(p.stack.base), unsigned(p.stack.size), ZKVM_PERM_RW, ZKVM_PAINT_STACK);
-  match zkvm_paint_segments(ps, loads) {
+  // Use the same address order as the overlap check. Two byte-disjoint segments can
+  // still touch the same page, so painting in program-header order is not invariant.
+  match zkvm_paint_segments(ps, sorted_loads) {
     Ok(ps') => ps = ps',
     Err(m) => return Err(m),
   };
