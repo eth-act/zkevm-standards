@@ -50,6 +50,14 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.fetch_misaligned
 #audit_proof ZkvmRef.hart_active_fetch_failure
 #audit_proof ZkvmRef.try_step_fetch_failure
+#audit_proof ZkvmRef.machine_exception_handler
+#audit_proof ZkvmRef.run_hart_active_base
+#audit_proof ZkvmRef.try_step_delivers_machine_trap
+#audit_proof ZkvmRef.try_step_retires_base
+#audit_proof ZkvmRef.misaligned_fetch_delivers_terminal_fault
+#audit_proof ZkvmRef.aligned_fetch_exception_is_terminal
+#audit_proof ZkvmRef.native_control_halfword_fault
+#audit_proof ZkvmRef.native_control_continues
 #audit_proof ZkvmRef.misaligned_pc_skips_scalar_counter
 #audit_proof ZkvmRef.instruction_wrapper_halts_on_trap_vector
 #audit_proof ZkvmRef.misaligned_pc_trap_is_terminal
@@ -58,6 +66,12 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.scalar_counter_uses_store_address
 #audit_proof ZkvmRef.rv64im_reset_misa
 #audit_proof ZkvmRef.rv64_target_feature_checks
+#audit_proof ZkvmRef.native_target_reset_registers
+#audit_proof ZkvmRef.native_machine_landing_pad_disabled
+#audit_proof ZkvmRef.native_machine_retirement_enabled
+#audit_proof ZkvmRef.native_machine_no_pending_interrupt
+#audit_proof ZkvmRef.native_word_fetch_from_halfwords
+#audit_proof ZkvmRef.native_rw_region_scalar_permissions
 #audit_proof ZkvmRef.elf_read_is_byte_fold
 #audit_proof ZkvmRef.elf_word_unsigned
 #audit_proof ZkvmRef.elf_read_depends_only_on_field_bytes
@@ -77,6 +91,9 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.loader_byte_loop_refines
 #audit_proof ZkvmRef.segment_loading_refines
 #audit_proof ZkvmRef.installer_segment_phase
+#audit_proof ZkvmRef.native_reset_installs_entry
+#audit_proof ZkvmRef.loaded_pc_and_pma
+#audit_proof ZkvmRef.loaded_pc_at_entry_and_wx
 #audit_proof ZkvmRef.installed_load_byte
 #audit_proof ZkvmRef.segment_loading_permutation
 #audit_proof ZkvmRef.installed_observations_permutation

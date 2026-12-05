@@ -142,7 +142,7 @@ def guest_profiles(guest):
     return [f"reference-{p}" for p in names]
 
 
-def case(guest, profile):
+def case(guest, profile, *, input_override=None):
     """Run with x1..x31 all zero and again with a canary pattern: both must give the expected
     observation, since the standards leave the initial integer registers unspecified."""
     outcome = expected_outcome(sidecar(guest, profile, "outcome"))
@@ -150,10 +150,12 @@ def case(guest, profile):
     mis_text = sidecar(guest, profile, "misaligned")
     misaligned = int(mis_text) if mis_text is not None else None
     elf = BUILD / profile / f"{guest}.elf"
-    workdir = BUILD / "runs" / profile / guest
+    variant = f"{guest}-{input_override.hex()}" if input_override is not None else guest
+    workdir = BUILD / "runs" / profile / variant
     shutil.rmtree(workdir, ignore_errors=True)
     workdir.mkdir(parents=True)
-    (workdir / "input.bin").write_bytes(sidecar(guest, profile, "input") or b"")
+    input_bytes = sidecar(guest, profile, "input") if input_override is None else input_override
+    (workdir / "input.bin").write_bytes(input_bytes or b"")
     problems = []
     for canary in (False, True):
         regs = "canary" if canary else "zero"
@@ -162,7 +164,7 @@ def case(guest, profile):
             problems.append(f"{regs} registers: got {got_outcome} {got_output!r}")
         if misaligned is not None and got_mis != misaligned:
             problems.append(f"{regs} registers: misaligned count {got_mis}, expected {misaligned}")
-    report(f"{profile}/{guest} -> {outcome} {output!r}", not problems,
+    report(f"{profile}/{variant} -> {outcome} {output!r}", not problems,
            "; ".join(problems) + f" (expected {outcome} {output!r})")
 
 
@@ -373,6 +375,11 @@ def main():
     for src in sorted(GUESTS.glob("*.c")):
         for profile in guest_profiles(src.stem):
             case(src.stem, profile)
+    for profile in guest_profiles("misaligned_targets"):
+        # Empty input selects BEQ; the remaining selectors take the other
+        # five branch conditions, JAL, and JALR with pre-mask residue 3.
+        for selector in b"1234567":
+            case("misaligned_targets", profile, input_override=bytes([selector]))
     run_boundaries()
 
     rejection("bad-magic", patched(put("<B", 0, 0)), "bad magic")
