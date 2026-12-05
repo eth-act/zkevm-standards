@@ -8,9 +8,9 @@ open PreSail LeanRV64DExecutable.Functions
 
 namespace ZkvmRef
 
-/-- One machine step (`zkvm_step`): the host function bound to the PC if there is one, else one
-instruction. `.error` if the model is stuck, for example on a read of a register or memory byte
-that has no value, or on a step after the run has halted (a Sail assertion). -/
+/-- One machine step (`zkvm_step`): the host function bound to an aligned PC,
+or one instruction step. `.error` if the model is stuck, for example on a read
+of an unset register or memory byte, or on a step after the run has halted. -/
 def step (s : MState) : Except String MState :=
   (·.2) <$> runM (zkvm_step ()) s
 

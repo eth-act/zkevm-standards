@@ -84,7 +84,7 @@ def stub_library(path):
                              check=True).stdout.split()
     lines = ["  .section .text", "  .balign 4"]
     for s in symbols:
-        lines += ["", f"  .globl {s}", f"{s}:", "  ebreak"]
+        lines += ["", f"  .weak {s}", f"{s}:", "  ebreak"]
     path.write_text("\n".join(lines) + "\n")
 
 
@@ -342,12 +342,38 @@ def same_page_order():
     rejection("same-page-data-first", header + data + text + words, message)
 
 
+def run_boundaries():
+    """Witness terminal stability and the two non-terminal results in the run proofs."""
+    profile = "reference-x"
+    artifacts = BUILD / profile
+    workdir = BUILD / "runs" / "run-boundaries"
+    workdir.mkdir(parents=True, exist_ok=True)
+    (workdir / "input.bin").write_bytes(b"")
+    unwritten = workdir / "unwritten-stack.elf"
+    link(REF / "tests" / "run" / "unwritten-stack.S", artifacts / "link.ld",
+         [artifacts / "stubs.o"], unwritten)
+    stack = json.loads(profile_path(profile).read_text())["stack"]
+    unwritten_addr = int(stack["base"], 0) + int(stack["size"], 0) - 8
+    for canary in (False, True):
+        regs = "canary" if canary else "zero"
+        for elf, fuel, outcome in (
+            (artifacts / "exit3.elf", 0, "lean_out_of_fuel"),
+            (artifacts / "exit3.elf", 8, "failure:3"),
+            (artifacts / "exit3.elf", 32, "failure:3"),
+            (unwritten, 8, f"stuck:{unwritten_addr} Out of Memory Range"),
+        ):
+            got = run_lean(profile, elf, workdir, canary, fuel=fuel)
+            report(f"{profile}/{elf.stem} fuel={fuel} {regs} -> {outcome}",
+                   got == (outcome, b"", 0), f"got {got!r}")
+
+
 def main():
     build()
 
     for src in sorted(GUESTS.glob("*.c")):
         for profile in guest_profiles(src.stem):
             case(src.stem, profile)
+    run_boundaries()
 
     rejection("bad-magic", patched(put("<B", 0, 0)), "bad magic")
     rejection("class32", patched(put("<B", 4, 1)), "class is not ELFCLASS64")
