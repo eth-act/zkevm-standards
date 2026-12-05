@@ -41,7 +41,9 @@ jobs:
         run: lake env lean AuditProofs.lean
 
       - name: Tests
-        run: python3 reference/tests/run.py
+        run: |
+          python3 reference/tests/run.py
+          cd reference/lean && lake env lean AuditLoaderFixture.lean
 
       - name: Requirement tags
         run: python3 reference/scripts/check-requirements.py
