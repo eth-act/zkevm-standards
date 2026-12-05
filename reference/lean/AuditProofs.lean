@@ -72,3 +72,4 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.native_machine_no_pending_interrupt
 #audit_proof ZkvmRef.native_word_fetch_from_halfwords
 #audit_proof ZkvmRef.native_rw_region_scalar_permissions
+#audit_proof ZkvmRef.native_target_boundary_of_checked_halfwords
