@@ -82,3 +82,11 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.installed_observations_permutation
 #audit_proof ZkvmRef.installed_segments_loaded
 #audit_proof ZkvmRef.image_pma_respects_wx
+#audit_proof ZkvmRef.span_in_space_iff
+#audit_proof ZkvmRef.validated_profile_bounds
+#audit_proof ZkvmRef.profile_ranges_within
+#audit_proof ZkvmRef.checked_segment_span
+#audit_proof ZkvmRef.segment_write_footprint_iff
+#audit_proof ZkvmRef.checked_installer_nonwrap
+#audit_proof ZkvmRef.checked_installer_disjoint
+#audit_proof ZkvmRef.validated_installer_footprints

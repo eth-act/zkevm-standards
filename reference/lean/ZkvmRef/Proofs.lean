@@ -5,3 +5,4 @@ import ZkvmRef.Proofs.Termination
 import ZkvmRef.Proofs.Target
 import ZkvmRef.Proofs.TargetReset
 import ZkvmRef.Proofs.Loader
+import ZkvmRef.Proofs.AddressSpace
