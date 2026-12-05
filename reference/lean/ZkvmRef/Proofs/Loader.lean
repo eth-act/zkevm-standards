@@ -453,12 +453,15 @@ theorem installed_observations_permutation {len : Nat} (p : MemoryProfile)
   have loadPerm : (elfLoadHeaders a).Perm (elfLoadHeaders b) := by
     rw [← validated_load_headers p a img valid₁, ← validated_load_headers p b other valid₂]
     exact perm.filter (·.ptype == 1)
+  obtain ⟨core₁, generic₁, entry₁, _, map₁⟩ := native_validation_layout p a img valid₁
+  obtain ⟨core₂, generic₂, entry₂, _, map₂⟩ := native_validation_layout p b other valid₂
   obtain ⟨returned, accepted, sameEntry, sameRegions⟩ :=
-    elf_load_permutation p a b img valid₁ (validated_elf_fields p b other valid₂).1.1 entry loadPerm
-  rw [valid₂] at accepted
+    elf_load_permutation p a b core₁ generic₁ (validated_elf_fields p b other valid₂).1.1
+      (validated_profile_bounds p a img valid₁) entry loadPerm
+  rw [generic₂] at accepted
   cases accepted
   have setup : imageSetup p img = imageSetup p other := by
-    simp only [imageSetup, sameEntry, sameRegions]
+    rw [imageSetup, imageSetup, ← entry₁, ← entry₂, ← map₁, ← map₂, sameEntry, sameRegions]
   have ex₁ := validated_segment_extents p a img valid₁
   have ex₂ := validated_segment_extents p b other valid₂
   have sizes {hs : List zkvm_phdr} (ex : ∀ h ∈ hs, h.ptype = 1 → SegmentExtent h)
