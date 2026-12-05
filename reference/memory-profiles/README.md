@@ -16,7 +16,7 @@ memory-safety-guard-regions, elf-loading-and-validation). `ZkvmRef.MemoryProfile
 | `stack`         | read-write stack region; the page below it is the stack      |
 |                 | guard; `_start` sets `sp` to its top                         |
 
-Addresses are `0x`-prefixed hex strings.
+Addresses are `0x`-prefixed hex strings. The page at 0 is never mapped.
 `address_space` uses `{base, size}` with a mathematical exclusive end `base + size`,
 which may equal `0x10000000000000000`. Nonempty input, memory and stack ranges must
 fit inside it.

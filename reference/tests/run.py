@@ -199,15 +199,21 @@ def both(*edits):
     return edit
 
 
-def rejection(name, elf_bytes, message, profile="reference-x"):
+def rejection(name, elf_bytes, message, profile="reference-x", edit_profile=None):
     workdir = BUILD / "reject" / name
     shutil.rmtree(workdir, ignore_errors=True)
     workdir.mkdir(parents=True)
     elf = workdir / "guest.elf"
+    profile_file = profile_path(profile)
+    if edit_profile is not None:
+        contents = json.loads(profile_file.read_text())
+        edit_profile(contents)
+        profile_file = workdir / "profile.json"
+        profile_file.write_text(json.dumps(contents))
     elf.write_bytes(elf_bytes)
     (workdir / "input.bin").write_bytes(ECHO_INPUT)
     want = f"REJECT {message}"
-    r = subprocess.run([str(ZKVM_RUN), str(profile_path(profile)), str(elf), str(workdir / "input.bin")],
+    r = subprocess.run([str(ZKVM_RUN), str(profile_file), str(elf), str(workdir / "input.bin")],
                        capture_output=True, text=True)
     ok = r.returncode == 2 and r.stdout.strip() == want
     report(f"reject {name} -> {want}", ok, f"exit {r.returncode} printed {r.stdout.strip()!r}{r.stderr.strip()!r}")
@@ -393,6 +399,14 @@ def main():
              "success", b"len=10;mvkz olleh")
     rejection("wx", patched(phdr_field(0, 4, "<I", lambda v: 7)),
               "segment 0x80000000: W^X violated")
+    clean_elf = (BUILD / "reference-x" / "echo.elf").read_bytes()
+    rejection("mapped-null-page", clean_elf, "null page is mapped",
+              edit_profile=lambda p: p["memory"].append({"base": "0x0", "size": "0x1000"}))
+    rejection("mapped-stack-guard", clean_elf, "stack guard page is mapped",
+              edit_profile=lambda p: p["memory"].append({
+                  "base": hex(int(p["stack"]["base"], 16) - 0x1000), "size": "0x1000"}))
+    rejection("partly-mapped-stack-guard", clean_elf, "stack guard page is mapped",
+              edit_profile=lambda p: p["stack"].update(base="0x88001800"))
     rejection("rx-under-x", (BUILD / "reference-rx" / "echo.elf").read_bytes(),
               "segment 0x80000000: executable flags do not match profile")
     rejection("overlap", patched(both(phdr_field(2, 16, "<Q", lambda v: 0x80000000),
