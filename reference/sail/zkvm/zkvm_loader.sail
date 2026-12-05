@@ -291,11 +291,11 @@ function zkvm_page_at(ps, pg) =
     p :: rest => if p.first <= pg & pg <= p.last then Some(p) else zkvm_page_at(rest, pg),
   }
 
-// Some mapped page lies entirely inside the range r.
+// Some mapped page intersects the nonempty guard range r.
 val zkvm_maps_into : (list(zkvm_pages), zkvm_range) -> bool
 function zkvm_maps_into(ps, r) = {
-  let lo = ediv_int(unsigned(r.base) + zkvm_page - 1, zkvm_page);
-  let hi = ediv_int(unsigned(r.base) + unsigned(r.size), zkvm_page) - 1;
+  let lo = ediv_int(unsigned(r.base), zkvm_page);
+  let hi = ediv_int(unsigned(r.base) + unsigned(r.size) - 1, zkvm_page);
   match ps {
     [||] => false,
     p :: rest => (p.first <= hi & lo <= p.last & lo <= hi) | zkvm_maps_into(rest, r),
