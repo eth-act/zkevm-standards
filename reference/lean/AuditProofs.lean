@@ -50,9 +50,13 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.fetch_misaligned
 #audit_proof ZkvmRef.hart_active_fetch_failure
 #audit_proof ZkvmRef.try_step_fetch_failure
-#audit_proof ZkvmRef.misaligned_pc_skips_scalar_counter
+#audit_proof ZkvmRef.machine_exception_handler
+#audit_proof ZkvmRef.run_hart_active_base
+#audit_proof ZkvmRef.try_step_delivers_machine_trap
+#audit_proof ZkvmRef.try_step_retires_base
+#audit_proof ZkvmRef.misaligned_fetch_delivers_terminal_fault
+#audit_proof ZkvmRef.aligned_fetch_exception_is_terminal
+#audit_proof ZkvmRef.native_control_halfword_fault
+#audit_proof ZkvmRef.native_control_continues
 #audit_proof ZkvmRef.instruction_wrapper_halts_on_trap_vector
 #audit_proof ZkvmRef.misaligned_pc_trap_is_terminal
-#audit_proof ZkvmRef.scalar_counter_ignores_failed_fetch
-#audit_proof ZkvmRef.scalar_counter_uses_load_address
-#audit_proof ZkvmRef.scalar_counter_uses_store_address
