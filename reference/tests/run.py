@@ -222,6 +222,52 @@ def check_crt_trace(profile):
         print(r.stdout, end="")
 
 
+def patch_crt_words(data, loads, edits):
+    for pc, before, after in edits:
+        for header in loads:
+            offset, vaddr, _, filesz = struct.unpack_from("<4Q", data, header + 8)
+            if vaddr <= pc and pc + 4 <= vaddr + filesz:
+                word = offset + pc - vaddr
+                assert struct.unpack_from("<I", data, word)[0] == before, f"wrong original word at {pc:#x}"
+                struct.pack_into("<I", data, word, after)
+                break
+        else:
+            raise AssertionError(f"unmapped CRT test word at {pc:#x}")
+
+
+def check_crt_certificate_variants(profile):
+    # Change callbacks without recompiling or relocating the pinned controller.
+    # A null registration is skipped even though registration_count is still two.
+    cases = [
+        ("null-registration", [(0x80001154, 0xEFC50513, 0x00000513),
+                               (0x800011AC, 0x02500513, 0xFFF00513)],
+         0, "registered=1 outcome=failure:4294967295 output=PABM"),
+        ("no-registrations", [(0x800010FC, 0x14C000EF, 0x00000513),
+                              (0x80001158, 0x0F0000EF, 0x00000513),
+                              (0x800011AC, 0x02500513, 0x00000513)],
+         0, "registered=0 outcome=success output=PABM"),
+        # Two distinct init slots contain the same address; both must execute.
+        ("repeated-init-address", [(0x80002010, 0x80001118, 0x800010BC)],
+         0, "registered=2 outcome=failure:1 output=PAA"),
+        ("clobbered-saved-register", [(0x800011EC, 0x06300513, 0x06300913)],
+         1, "callback did not preserve the ABI frame"),
+        # At this point sp is one 32-byte frame below the CRT's frame.
+        ("clobbered-caller-stack", [(0x800011EC, 0x06300513, 0x02013423)],
+         1, "callback did not preserve the ABI frame"),
+        ("missing-restore-instruction", [(0x80001400, 0x00090513, 0x00000013)],
+         1, "different linked CRT instruction"),
+    ]
+    for name, edits, status, expected in cases:
+        variant = BUILD / profile / f"crt-{name}.elf"
+        variant.write_bytes(patched(lambda data, loads: patch_crt_words(data, loads, edits),
+                                    profile, "constructors"))
+        r = subprocess.run([str(CRT_TRACE_CHECK), "--certificate", str(profile_path(profile)),
+                            str(variant)], capture_output=True, text=True)
+        got = (r.stdout + r.stderr).strip()
+        ok = r.returncode == status and (got == expected if status == 0 else got.startswith(expected))
+        report(f"{profile}/CRT {name}", ok, f"exit {r.returncode} printed {got!r}")
+
+
 def check_slots(profile):
     elf = BUILD / profile / "echo.elf"
     data = elf.read_bytes()
@@ -351,6 +397,7 @@ def main():
         accepted(f"{profile}/stripped-runtime", patched(clear_sections, profile, "constructors"),
                  "failure:37", b"PABMba", profile, private_input=b"")
         check_crt_trace(profile)
+        check_crt_certificate_variants(profile)
     # The eight initialized data bytes span a read-only and a read-write
     # PT_LOAD. The address is 4 mod 8, so one misaligned load crosses the seam.
     fixtures = REF / "tests" / "stublib"

@@ -97,22 +97,56 @@ private def checkTrace (initial : MState) (symbols : Lean.Json) : Except String 
     | none => s := next
   throw "CRT trace exceeded its step budget"
 
+private def loadProfile (path : String) : IO MemoryProfile := do
+  let json ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile path))
+  IO.ofExcept (MemoryProfile.fromJson json)
+
+private def checkCertificate (initial : MState) (traceSize : Nat) : Except String Unit := do
+  let cert ← Crt.certify initial 4096
+  unless cert.steps == traceSize && cert.mainResult == 37 && cert.exitArgBeforeRestore == 99 &&
+      cert.registered.length == 2 && output cert.final == "PABMba".toUTF8.data.toList do
+    throw "the linked CRT certificate did not witness the expected calls and saved result"
+
+private def certificateVariant (profilePath elfPath : String) : IO UInt32 := do
+  let profile ← loadProfile profilePath
+  let elf ← IO.FS.readBinFile elfPath
+  let witness := do
+    let initial ← boot profile elf .empty Gprs.canary
+    let cert ← Crt.certify initial 4096
+    let observed := (runFinal (cert.steps + 1) initial).1
+    let outcome ← match observed.outcome with
+      | .success => pure "success"
+      | .failure code => pure s!"failure:{code}"
+      | _ => throw s!"unexpected outcome {repr observed.outcome}"
+    return (cert.registered.length, outcome, observed.output)
+  match witness with
+  | .error msg => IO.eprintln msg; return 1
+  | .ok (registrations, outcome, output) =>
+    IO.println s!"registered={registrations} outcome={outcome} output={String.fromUTF8! ⟨output.toArray⟩}"
+    return 0
+
 def main (args : List String) : IO UInt32 := do
+  if let ["--certificate", profile, elf] := args then
+    return ← certificateVariant profile elf
   let [profilePath, linkedPath, strippedPath, symbolPath] := args
-    | IO.eprintln "usage: crt-trace-check PROFILE LINKED_ELF STRIPPED_ELF SYMBOLS"; return 1
-  let profileJson ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile profilePath))
-  let profile ← IO.ofExcept (MemoryProfile.fromJson profileJson)
+    | IO.eprintln "usage: crt-trace-check PROFILE LINKED_ELF STRIPPED_ELF SYMBOLS | --certificate PROFILE ELF"
+      return 1
+  let profile ← loadProfile profilePath
   let linked ← IO.FS.readBinFile linkedPath
   let stripped ← IO.FS.readBinFile strippedPath
   let symbols ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile symbolPath))
   for (label, gprs) in [("zero", Gprs.zero), ("canary", Gprs.canary)] do
     let traces := do
-      let linkedTrace ← boot profile linked .empty gprs >>= (checkTrace · symbols)
-      let strippedTrace ← boot profile stripped .empty gprs >>= (checkTrace · symbols)
+      let linkedInitial ← boot profile linked .empty gprs
+      let strippedInitial ← boot profile stripped .empty gprs
+      let linkedTrace ← checkTrace linkedInitial symbols
+      let strippedTrace ← checkTrace strippedInitial symbols
+      checkCertificate linkedInitial linkedTrace.size
+      checkCertificate strippedInitial strippedTrace.size
       unless linkedTrace == strippedTrace do
         throw "stripping changed the sequence of executed addresses and words"
       return linkedTrace.size
     match traces with
-    | .ok steps => IO.println s!"{label}: {steps} identical linked/stripped steps, PABMba, a0=99 → private exit 37"
+    | .ok steps => IO.println s!"{label}: certified {steps} identical linked/stripped steps, PABMba, a0=99 → private exit 37"
     | .error msg => IO.eprintln s!"{label}: {msg}"; return 1
   return 0

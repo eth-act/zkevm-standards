@@ -62,6 +62,10 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.misaligned_stub_uses_instruction_step
 #audit_proof ZkvmRef.private_exit_slot_step
 #audit_proof ZkvmRef.crt_restore_saved_exit
+#audit_proof ZkvmRef.Crt.Path.append
+#audit_proof ZkvmRef.Crt.Path.runFinal_eq
+#audit_proof ZkvmRef.Crt.Path.unique
+#audit_proof ZkvmRef.Crt.linked_crt_sequence
 #audit_proof ZkvmRef.insert_interval_membership
 #audit_proof ZkvmRef.insert_interval_preserves_order
 #audit_proof ZkvmRef.paint_attributes_iff
