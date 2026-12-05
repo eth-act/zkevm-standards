@@ -74,4 +74,48 @@ theorem jalr_halfword_traps (state : MState) (imm : BitVec 12) (rs1 rd : regidx)
     read_register_value (r := Register.PC) state pc pcStored]
   rfl
 
+private def recordTargetFault (s : MState) : MState :=
+  {s with regs := s.regs.insert Register.zkvm_halt (some (.ZKVM_Fault ()))}
+
+/-- Without a decoded scalar access, the cutover wrapper calls the original
+ISA step on the same state (no counter or temporary PMA update). A delivered
+trap at the configured PC records a fault and makes no other update. -/
+theorem cutover_nonscalar_trap_records_fault (s trapped : MState) (retired : Bool)
+    (noScalar : (zkvm_data_access ()).run s = .ok none s)
+    (delivered : (try_step 0 true).run s = .ok retired trapped)
+    (trapPc : trapped.regs.get? Register.PC = some zkvm_trap_vector)
+    (ready : trapped.regs.get? Register.zkvm_halt = some none) :
+    (zkvm_instruction_step ()).run s = .ok () (recordTargetFault trapped) := by
+  have noSeam : (pure none : SailM (Option PMA_Region)).run s = .ok none s := rfl
+  have noUpdate : (pure () : SailM Unit).run trapped = .ok () trapped := rfl
+  simp only [zkvm_instruction_step, EStateM.run_bind, noScalar, noSeam, delivered, noUpdate,
+    read_register_value (r := Register.PC) trapped _ trapPc, beq_self_eq_true, if_true,
+    zkvm_halt_with, read_register_value (r := Register.zkvm_halt) trapped none ready]
+  rfl
+
+/-- The native instruction path of the cutover dispatcher contributes a guest
+fault to `runFinal`, not a model exception or budget result. -/
+theorem cutover_nonscalar_trap_is_terminal (s trapped : MState) (pc : BitVec 64)
+    (retired : Bool) (fuel : Nat)
+    (entry : s.regs.get? Register.PC = some pc)
+    (running : s.regs.get? Register.zkvm_halt = some none)
+    (nativeFetch : (zkvm_host_at pc).run s = .ok none s)
+    (noScalar : (zkvm_data_access ()).run s = .ok none s)
+    (delivered : (try_step 0 true).run s = .ok retired trapped)
+    (trapPc : trapped.regs.get? Register.PC = some zkvm_trap_vector)
+    (ready : trapped.regs.get? Register.zkvm_halt = some none) :
+    (runFinal (fuel + 1) s).1.outcome = .fault := by
+  have fault := cutover_nonscalar_trap_records_fault s trapped retired noScalar delivered trapPc ready
+  have stepped : step s = .ok (recordTargetFault trapped) := by
+    unfold step runM zkvm_step
+    simp only [EStateM.run_bind, read_register_value (r := Register.zkvm_halt) s none running,
+      show (pure () : SailM Unit).run s = .ok () s from rfl,
+      read_register_value (r := Register.PC) s pc entry, nativeFetch, fault]
+    rfl
+  have before : haltOf s = none := by simp [haltOf, regOr, running]
+  have after : haltOf (recordTargetFault trapped) = some (.ZKVM_Fault ()) := by
+    simp [haltOf, regOr, recordTargetFault, Std.ExtDHashMap.get?_insert_self]
+  simp only [runFinal, before, stepped]
+  cases fuel <;> simp only [runFinal, after, Outcome.ofHalt]
+
 end ZkvmRef

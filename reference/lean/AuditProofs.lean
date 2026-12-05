@@ -51,6 +51,8 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.misaligned_pc_skips_data_access_decode
 #audit_proof ZkvmRef.jump_to_halfword_traps
 #audit_proof ZkvmRef.jalr_halfword_traps
+#audit_proof ZkvmRef.cutover_nonscalar_trap_records_fault
+#audit_proof ZkvmRef.cutover_nonscalar_trap_is_terminal
 #audit_proof ZkvmRef.read_register_value
 #audit_proof ZkvmRef.empty_host_range_checks
 #audit_proof ZkvmRef.write_output_empty_only_returns
