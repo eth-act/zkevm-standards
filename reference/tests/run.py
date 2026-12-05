@@ -334,6 +334,20 @@ def main():
         for label, edit in [("stripped", clear_sections), ("altered-sections", alter_sections),
                             ("reordered-loads", reverse_load_headers)]:
             accepted(f"{profile}/{label}", patched(edit, profile), "success", b"len=10;mvkz olleh", profile)
+        trimmed = patched(clear_sections, profile)
+        phoff = struct.unpack_from("<Q", trimmed, 32)[0]
+        phentsize, phnum = struct.unpack_from("<HH", trimmed, 54)
+        load_end, vma = max(
+            (offset + filesz, vma) for offset, vma, _, filesz in
+            (struct.unpack_from("<QQQQ", trimmed, ph + 8) for ph in phdr_offsets(trimmed))
+        )
+        assert phoff + phentsize * phnum < load_end < len(trimmed)
+        accepted(f"{profile}/stripped-trimmed", trimmed[:load_end],
+                 "success", b"len=10;mvkz olleh", profile)
+        accepted(f"{profile}/stripped-extended", trimmed + b"\x93trailing",
+                 "success", b"len=10;mvkz olleh", profile)
+        rejection(f"{profile}/missing-load-byte", trimmed[:load_end - 1],
+                  f"segment 0x{vma:x}: file data outside the file", profile)
         accepted(f"{profile}/stripped-runtime", patched(clear_sections, profile, "constructors"),
                  "failure:37", b"PABMba", profile, private_input=b"")
         check_crt_trace(profile)
