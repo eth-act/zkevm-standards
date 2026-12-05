@@ -39,3 +39,5 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.io_result_object_cells_separate
 #audit_proof ZkvmRef.read_input_twice_preserves_first
 #audit_proof ZkvmRef.provide_input_records_fitting_size
+#audit_proof ZkvmRef.native_exit_classifies_c_int
+#audit_proof ZkvmRef.native_first_halt_is_sticky

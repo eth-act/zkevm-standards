@@ -1,3 +1,4 @@
 import ZkvmRef.Proofs.Run
 import ZkvmRef.Proofs.Memory
 import ZkvmRef.Proofs.IO
+import ZkvmRef.Proofs.Termination
