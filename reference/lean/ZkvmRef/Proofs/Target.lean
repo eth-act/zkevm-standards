@@ -273,4 +273,49 @@ theorem misaligned_pc_trap_is_terminal (s t : MState) (pc : BitVec 64) (previous
   simp only [runFinal, before, stepped]
   cases fuel <;> simp only [runFinal, after, Outcome.ofHalt]
 
+private def counterFetch (pc : BitVec 64) : SailM (Sail.Result (BitVec 32) ExecutionResult) :=
+  vmem_read_addr (.Virtaddr pc) 4 (.InstructionFetch ()) false false false
+
+theorem scalar_counter_ignores_failed_fetch (s t : MState) (pc : BitVec 64)
+    (pcStored : s.regs.get? Register.PC = some pc)
+    (aligned : Sail.BitVec.extractLsb pc 1 0 = 0#2)
+    (err : ExecutionResult)
+    (fetched : (counterFetch pc).run s = .ok (.Err err) t) :
+    (zkvm_misaligned_data_access ()).run s = .ok false t := by
+  have pcRead := target_read_reg (r := Register.PC) s pc pcStored
+  simp only [zkvm_misaligned_data_access, EStateM.run_bind, pcRead, aligned, bne_self_eq_false,
+    Bool.false_eq_true, if_false, counterFetch] at fetched ⊢
+  rw [fetched]
+  rfl
+
+theorem scalar_counter_uses_load_address (s t u : MState) (pc base : BitVec 64)
+    (word : BitVec 32) (imm : BitVec 12) (rs rd : regidx) (unsignedLoad : Bool) (width : Nat)
+    (pcStored : s.regs.get? Register.PC = some pc)
+    (aligned : Sail.BitVec.extractLsb pc 1 0 = 0#2)
+    (fetched : (counterFetch pc).run s = .ok (.Ok word) t)
+    (decoded : (ext_decode word).run t = .ok (.LOAD (imm, rs, rd, unsignedLoad, width)) u)
+    (baseRead : (rX_bits rs).run u = .ok base u) :
+    (zkvm_misaligned_data_access ()).run s =
+      .ok (LeanRV64DExecutable.Functions.not (is_aligned_vaddr (.Virtaddr (base + sign_extend imm)) width)) u := by
+  have pcRead := target_read_reg (r := Register.PC) s pc pcStored
+  unfold counterFetch at fetched
+  simp only [zkvm_misaligned_data_access, EStateM.run_bind, pcRead, aligned, bne_self_eq_false,
+    Bool.false_eq_true, if_false, fetched, decoded, baseRead]
+  rfl
+
+theorem scalar_counter_uses_store_address (s t u : MState) (pc base : BitVec 64)
+    (word : BitVec 32) (imm : BitVec 12) (rs value : regidx) (width : Nat)
+    (pcStored : s.regs.get? Register.PC = some pc)
+    (aligned : Sail.BitVec.extractLsb pc 1 0 = 0#2)
+    (fetched : (counterFetch pc).run s = .ok (.Ok word) t)
+    (decoded : (ext_decode word).run t = .ok (.STORE (imm, value, rs, width)) u)
+    (baseRead : (rX_bits rs).run u = .ok base u) :
+    (zkvm_misaligned_data_access ()).run s =
+      .ok (LeanRV64DExecutable.Functions.not (is_aligned_vaddr (.Virtaddr (base + sign_extend imm)) width)) u := by
+  have pcRead := target_read_reg (r := Register.PC) s pc pcStored
+  unfold counterFetch at fetched
+  simp only [zkvm_misaligned_data_access, EStateM.run_bind, pcRead, aligned, bne_self_eq_false,
+    Bool.false_eq_true, if_false, fetched, decoded, baseRead]
+  rfl
+
 end ZkvmRef
