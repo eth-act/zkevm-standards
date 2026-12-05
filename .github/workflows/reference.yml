@@ -36,6 +36,10 @@ jobs:
       - name: Build the Lean reference
         run: reference/scripts/build-lean.sh
 
+      - name: Audit the Lean proofs
+        working-directory: reference/lean
+        run: lake env lean AuditProofs.lean
+
       - name: Tests
         run: python3 reference/tests/run.py
 
