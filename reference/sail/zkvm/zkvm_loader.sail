@@ -476,7 +476,8 @@ function zkvm_validate(p, b) = {
   let loads = zkvm_loads(phdrs);
   // Segments.
   match zkvm_check_segments(p, size, loads) { Some(m) => return Err(m), None() => () };
-  match zkvm_first_overlap(zkvm_sorted_nonempty(loads)) { Some(m) => return Err(m), None() => () };
+  let sorted_loads = zkvm_sorted_nonempty(loads);
+  match zkvm_first_overlap(sorted_loads) { Some(m) => return Err(m), None() => () };
   // Entry point.
   // [ELF25]
   if emod_int(elf.entry, 4) != 0 then return Err("e_entry not 4-byte aligned");
@@ -492,6 +493,8 @@ function zkvm_validate(p, b) = {
   ps = zkvm_paint(ps, unsigned(p.input.base), unsigned(p.input.size), ZKVM_PERM_R, ZKVM_PAINT_INPUT);
   ps = zkvm_paint_all(ps, p.memory);
   ps = zkvm_paint(ps, unsigned(p.stack.base), unsigned(p.stack.size), ZKVM_PERM_RW, ZKVM_PAINT_STACK);
-  ps = zkvm_paint_segments(ps, loads);
+  // Use the same address order as the overlap check. Two byte-disjoint segments can
+  // still touch the same page, so painting in program-header order is not invariant.
+  ps = zkvm_paint_segments(ps, sorted_loads);
   Ok(struct { elf = elf, regions = zkvm_regions_of(zkvm_sort_pages(ps)) })
 }
