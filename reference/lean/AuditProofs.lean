@@ -129,3 +129,8 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.scalar_store_guard
 #audit_proof ZkvmRef.scalar_guard_load_is_terminal
 #audit_proof ZkvmRef.scalar_guard_store_is_terminal
+#audit_proof ZkvmRef.native_validation_layout
+#audit_proof ZkvmRef.native_required_bindings
+#audit_proof ZkvmRef.native_entry_resolves_start
+#audit_proof ZkvmRef.native_start_calls_main
+#audit_proof ZkvmRef.native_start_halts_on_return

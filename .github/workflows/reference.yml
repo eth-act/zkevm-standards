@@ -45,5 +45,9 @@ jobs:
           python3 reference/tests/run.py
           cd reference/lean && lake env lean AuditLoaderFixture.lean
 
+      - name: Audit library declarations and native startup
+        working-directory: reference/lean
+        run: lake env lean AuditLibrary.lean
+
       - name: Requirement tags
         run: python3 reference/scripts/check-requirements.py
