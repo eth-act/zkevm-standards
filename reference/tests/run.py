@@ -84,7 +84,7 @@ def stub_library(path):
                              check=True).stdout.split()
     lines = ["  .section .text", "  .balign 4"]
     for s in symbols:
-        lines += ["", f"  .globl {s}", f"{s}:", "  ebreak"]
+        lines += ["", f"  .weak {s}", f"{s}:", "  ebreak"]
     path.write_text("\n".join(lines) + "\n")
 
 
@@ -103,9 +103,10 @@ def build():
             link(src, ld, [stubs], out / f"{src.stem}.elf")
 
 
-def run_lean(profile, elf, workdir, canary=False):
+def run_lean(profile, elf, workdir, canary=False, *, fuel=None):
     r = subprocess.run([str(ZKVM_RUN), *(["--canary"] if canary else []), str(profile_path(profile)),
-                        str(elf), str(workdir / "input.bin")], capture_output=True, text=True)
+                        str(elf), str(workdir / "input.bin"), *([] if fuel is None else [str(fuel)])],
+                       capture_output=True, text=True)
     m = re.fullmatch(r"outcome=(.*) output=([0-9a-f]*) misaligned=(\d+)", r.stdout.strip())
     if r.returncode != 0 or not m:
         return f"error:{r.returncode}:{r.stdout.strip()}{r.stderr.strip()}", b"", None
@@ -196,21 +197,27 @@ def both(*edits):
     return edit
 
 
-def rejection(name, elf_bytes, message, profile="reference-x"):
+def rejection(name, elf_bytes, message, profile="reference-x", edit_profile=None):
     workdir = BUILD / "reject" / name
     shutil.rmtree(workdir, ignore_errors=True)
     workdir.mkdir(parents=True)
     elf = workdir / "guest.elf"
+    profile_file = profile_path(profile)
+    if edit_profile is not None:
+        contents = json.loads(profile_file.read_text())
+        edit_profile(contents)
+        profile_file = workdir / "profile.json"
+        profile_file.write_text(json.dumps(contents))
     elf.write_bytes(elf_bytes)
     (workdir / "input.bin").write_bytes(ECHO_INPUT)
     want = f"REJECT {message}"
-    r = subprocess.run([str(ZKVM_RUN), str(profile_path(profile)), str(elf), str(workdir / "input.bin")],
+    r = subprocess.run([str(ZKVM_RUN), str(profile_file), str(elf), str(workdir / "input.bin")],
                        capture_output=True, text=True)
     ok = r.returncode == 2 and r.stdout.strip() == want
     report(f"reject {name} -> {want}", ok, f"exit {r.returncode} printed {r.stdout.strip()!r}{r.stderr.strip()!r}")
 
 
-def accepted(name, elf_bytes, outcome, output, profile="reference-x"):
+def accepted(name, elf_bytes, outcome, output, profile="reference-x", *, fuel=None):
     """A patched ELF the loader must accept, with its expected observation."""
     workdir = BUILD / "accept" / name
     shutil.rmtree(workdir, ignore_errors=True)
@@ -218,7 +225,7 @@ def accepted(name, elf_bytes, outcome, output, profile="reference-x"):
     elf = workdir / "guest.elf"
     elf.write_bytes(elf_bytes)
     (workdir / "input.bin").write_bytes(ECHO_INPUT)
-    got_outcome, got_output, _ = run_lean(profile, elf, workdir)
+    got_outcome, got_output, _ = run_lean(profile, elf, workdir, fuel=fuel)
     report(f"accept {name} -> {outcome} {output!r}", (got_outcome, got_output) == (outcome, output),
            f"got {got_outcome} {got_output!r}")
 
@@ -245,6 +252,115 @@ def exec_decodes(profile, elf):
            f"exit {r.returncode} printed {r.stdout.strip()!r}{r.stderr.strip()!r}")
 
 
+def address_space_endpoints():
+    """Run an ELF whose final BSS byte is 2**64 - 1, then extend it one byte past the top."""
+    workdir = BUILD / "address-space"
+    workdir.mkdir(parents=True, exist_ok=True)
+    stubs_src, stubs, ld = (workdir / name for name in ("stubs.S", "stubs.o", "link.ld"))
+    stub_library(stubs_src)
+    linker_script("reference-x", ld)
+    subprocess.run([CC, *CFLAGS, "-c", str(stubs_src), "-o", str(stubs)], check=True)
+    elf = workdir / "guest.elf"
+    link(STUBLIB / "address-space.c", ld, [stubs], elf)
+
+    top = 1 << 64
+    data = bytearray(elf.read_bytes())
+    rw = phdr_offsets(data)[2]  # The template's data PT_LOAD, empty in this guest.
+    # ELF64 PT_LOAD: append one file byte followed by three zero-filled bytes.
+    data.extend(b"\0" * (-len(data) % 4))
+    struct.pack_into("<IIQQQQQQ", data, rw, 1, 6, len(data), top - 4, 0, 1, 4, 4)
+    data.append(0xA5)
+    elf.write_bytes(data)
+    overrun = workdir / "overrun.elf"
+    struct.pack_into("<Q", data, rw + 40, 5)
+    overrun.write_bytes(data)
+
+    profile = json.loads(profile_path("reference-x").read_text())
+    profile["address_space"]["size"] = hex(top)
+    profile["memory"].append({"base": hex(top - 4096), "size": hex(4096)})
+    full = workdir / "full.json"
+    full.write_text(json.dumps(profile))
+    profile["memory"][-1]["size"] = hex(4097)
+    invalid = workdir / "invalid.json"
+    invalid.write_text(json.dumps(profile))
+    input_path = workdir / "input.bin"
+    input_path.write_bytes(b"")
+
+    def check(name, prof, binary, code, stdout, *flags):
+        r = subprocess.run([str(ZKVM_RUN), *flags, str(prof), str(binary), str(input_path), "1000"],
+                           capture_output=True, text=True)
+        report(name, (r.returncode, r.stdout.strip()) == (code, stdout),
+               f"exit {r.returncode} printed {r.stdout.strip()!r}{r.stderr.strip()!r}")
+
+    success = "outcome=success output= misaligned=0"
+    check("address-space last byte", full, elf, 0, success)
+    check("address-space last byte with canaries", full, elf, 0, success, "--canary")
+    check("address-space PT_LOAD overrun", full, overrun, 2,
+          "REJECT segment 0xfffffffffffffffc: outside the addressable space")
+    check("address-space profile range overrun", invalid, elf, 2, "REJECT invalid profile address bounds")
+
+
+def check_admission(name, data, expected, profile):
+    directory = BUILD / "admission"
+    directory.mkdir(parents=True, exist_ok=True)
+    elf = directory / f"{profile}-{name}.elf"
+    elf.write_bytes(data)
+    result = subprocess.run([str(ZKVM_RUN), "--validate", str(profile_path(profile)), str(elf)],
+                            capture_output=True, text=True)
+    status = 0 if expected == "OK" else 2
+    report(f"admission {profile}/{name} -> {expected}",
+           result.returncode == status and result.stdout.strip() == expected,
+           f"exit {result.returncode} printed {result.stdout.strip()!r}{result.stderr.strip()!r}")
+
+
+def elf_image_cases():
+    for profile in PROFILES:
+        original = (BUILD / profile / "echo.elf").read_bytes()
+        loads = phdr_offsets(original)
+        phoff, = struct.unpack_from("<Q", original, 32)
+        phnum, = struct.unpack_from("<H", original, 56)
+        table_end = phoff + phnum * 56
+        last_payload_end, last_vaddr = max(
+            (struct.unpack_from("<Q", original, offset + 8)[0] +
+             struct.unpack_from("<Q", original, offset + 32)[0],
+             struct.unpack_from("<Q", original, offset + 16)[0])
+            for offset in loads)
+        payload_end = max(table_end, last_payload_end)
+
+        # Native host dispatch needs the symbol table. These are admission tests only.
+        stripped = bytearray(original[:payload_end])
+        struct.pack_into("<Q", stripped, 40, 0)  # e_shoff
+        struct.pack_into("<HHH", stripped, 58, 0, 0, 0)  # e_shentsize, e_shnum, e_shstrndx
+        check_admission("stripped-to-payload", stripped, "OK", profile)
+        check_admission("stripped-with-unmapped-tail", stripped + b"\x8a\x00\xff", "OK", profile)
+        check_admission("truncated-table", stripped[:table_end - 1],
+                        "REJECT program headers outside the file", profile)
+        check_admission("truncated-payload", stripped[:last_payload_end - 1],
+                        f"REJECT segment {last_vaddr:#x}: file data outside the file", profile)
+
+        # Reverse only PT_LOAD records; the section-backed host bindings stay intact.
+        swapped = bytearray(original)
+        for dst, src in zip(loads, reversed(loads)):
+            swapped[dst:dst + 56] = original[src:src + 56]
+        accepted(f"{profile}-permuted-loads", swapped, "success", b"len=10;mvkz olleh", profile)
+
+
+def same_page_order():
+    # Byte-disjoint loads with different permissions cannot share a mapped page
+    # under the native layout, regardless of program-header order.
+    base = 0x80000000
+    header = struct.pack("<16sHHIQQQIHHHHHH", b"\x7fELF\x02\x01\x01",
+                         2, 243, 1, base + 4, 64, 0, 0, 64, 56, 2, 0, 0, 0)
+    phdr = "<IIQQQQQQ"
+    payload = len(header) + 2 * struct.calcsize(phdr)
+    data = struct.pack(phdr, 1, 4, payload, base, base, 4, 4, 4)
+    text = struct.pack(phdr, 1, 1, payload + 4, base + 4, base + 4, 4, 4, 4)
+    words = struct.pack("<II", 0x10203040, 0x0000006f)  # data; jal x0, 0
+    message = "page 0x80000000 shared by segments with different permissions"
+    rejection("same-page-text-first", header + text + data + words, message)
+    rejection("same-page-data-first", header + data + text + words, message)
+
+
 def main():
     build()
 
@@ -263,6 +379,14 @@ def main():
              "success", b"len=10;mvkz olleh")
     rejection("wx", patched(phdr_field(0, 4, "<I", lambda v: 7)),
               "segment 0x80000000: W^X violated")
+    clean_elf = (BUILD / "reference-x" / "echo.elf").read_bytes()
+    rejection("mapped-null-page", clean_elf, "null page is mapped",
+              edit_profile=lambda p: p["memory"].append({"base": "0x0", "size": "0x1000"}))
+    rejection("mapped-stack-guard", clean_elf, "stack guard page is mapped",
+              edit_profile=lambda p: p["memory"].append({
+                  "base": hex(int(p["stack"]["base"], 16) - 0x1000), "size": "0x1000"}))
+    rejection("partly-mapped-stack-guard", clean_elf, "stack guard page is mapped",
+              edit_profile=lambda p: p["stack"].update(base="0x88001800"))
     rejection("rx-under-x", (BUILD / "reference-rx" / "echo.elf").read_bytes(),
               "segment 0x80000000: executable flags do not match profile")
     rejection("overlap", patched(both(phdr_field(2, 16, "<Q", lambda v: 0x80000000),
@@ -275,7 +399,10 @@ def main():
                                                phdr_field(2, 24, "<Q", lambda v: 0x40000000))),
               "segment page 0x40000000 outside memory")
     rejection("missing-symbol", missing_symbol_elf(), "missing symbol read_input")
+    address_space_endpoints()
     exec_decodes("reference-x", BUILD / "reference-x" / "echo.elf")
+    elf_image_cases()
+    same_page_order()
 
     passed = sum(results)
     failed = len(results) - passed

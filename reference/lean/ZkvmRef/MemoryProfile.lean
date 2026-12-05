@@ -37,6 +37,10 @@ def MemoryProfile.fromJson (j : Json) : Except String MemoryProfile := do
   let rangeOf := fun (o : Json) => do
     return ({ base := ← hexField o "base", size := ← hexField o "size" } : zkvm_range)
   let range := fun (k : String) => do rangeOf (← j.getObjVal? k)
+  -- The base is a guest address, but the exclusive top can be exactly 2^64.
+  let space ← j.getObjVal? "address_space"
+  let base ← hexField space "base"
+  let size ← parseHex (← space.getObjValAs? String "size")
   let rs ← match j.getObjValAs? (Array Json) "memory" with
     | .ok rs => pure rs
     | .error _ => throw "memory must be a non-empty array"
@@ -52,7 +56,7 @@ def MemoryProfile.fromJson (j : Json) : Except String MemoryProfile := do
     | _ => throw "boot_addr must be null or a hex string"
   return {
     exec_perm
-    address_space := ← range "address_space"
+    address_space := { base, limit := (base.toNat : Int) + (size : Int) }
     boot_addr
     input := ← range "input"
     memory
