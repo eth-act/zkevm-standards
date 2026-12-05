@@ -1,0 +1,32 @@
+int main(void) {
+  int result;
+  __asm__ volatile(".balign 4\n"
+                   "li t0, -1\n"
+                   "beq t0, zero, .+6\n nop\n"
+                   "bne t0, t0, .+6\n nop\n"
+                   "blt zero, t0, .+6\n nop\n"
+                   "bge t0, zero, .+6\n nop\n"
+                   "bltu t0, zero, .+6\n nop\n"
+                   "bgeu zero, t0, .+6\n nop\n"
+                   "beq t0, t0, .+8\n j 4f\n"
+                   "bne t0, zero, .+8\n j 4f\n"
+                   "blt t0, zero, .+8\n j 4f\n"
+                   "bge zero, t0, .+8\n j 4f\n"
+                   "bltu zero, t0, .+8\n j 4f\n"
+                   "bgeu t0, zero, .+8\n j 4f\n"
+                   "lla t1, 5f\n"
+                   "jal t2, 6f\n"
+                   "5: j 4f\n"
+                   "6: bne t2, t1, 4f\n"
+                   "lla t0, 2f\n"
+                   "lla t1, 1f\n"
+                   "jalr t2, 1(t0)\n"
+                   "1: j 4f\n"
+                   "2: bne t2, t1, 4f\n"
+                   "li %0, 0\n"
+                   "j 3f\n"
+                   "4: li %0, 1\n"
+                   "3:"
+                   : "=r"(result) :: "t0", "t1", "t2");
+  return result;
+}
