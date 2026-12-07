@@ -74,6 +74,17 @@ The base layer holds the machine, the loader core and the run loop. Each standar
 table in the standard's README; `scripts/check-requirements.py` checks that every requirement the
 reference enforces is tagged `[ID]` where it is enforced.
 
+## What the proof demo shows
+
+Start with [the selected system guarantees](lean/ZkvmRef/Guarantees.lean): each entry states what
+the executable Sail model guarantees and under which premises. The rest of the audit checks
+supporting lemmas; its size is not a measure of compliance.
+
+To check a client against the reference, prove that its loader admits the same ELFs for the chosen
+profile and that its execution matches the reference's terminal observations under
+[`Compliance.lean`](lean/ZkvmRef/Compliance.lean). Verifier soundness is a separate client
+obligation. These reference proofs do not discharge any of those obligations for a vendor.
+
 ## Build and test
 
 Prerequisites: `riscv64-unknown-elf-gcc`, `z3`, `elan`, `python3`, and network access for the Sail
@@ -83,7 +94,8 @@ release and the `lean-sail` dependency. From the repository root:
 git submodule update --init reference/sail-riscv
 reference/scripts/build-lean.sh      # generate the Lean model, build it and reference/lean
 python3 reference/tests/run.py       # guests (with zero and canary registers) and loader rejections
-(cd reference/lean && lake env lean AuditProofs.lean)
+(cd reference/lean && lake env lean ZkvmRef/Guarantees.lean) # selected system guarantees
+(cd reference/lean && lake env lean AuditProofs.lean)       # supporting proof audit
 python3 reference/scripts/check-requirements.py   # requirement IDs are tagged in the reference
 ```
 
@@ -104,9 +116,6 @@ the commit if the formatter cannot run.
   the target `riscv64im_zicclsm` (Zicclsm adds no instructions; see
   [`config/README.md`](config/README.md)). All of sail-riscv cannot be generated: its `instruction`
   type has 355 constructors and Lean allows at most 244 (see `scripts/build-lean.sh`).
-- The current axiom-audited theorems cover terminal stability and uniqueness,
-  the concrete loader acceptance predicate, and the implication from a
-  preserved progress invariant to absence of stuck prefixes.
 - The accelerator encodings follow the proposed clarifications in
   [standards-fidelity.md](proposals/standards-fidelity.md). The byte-level kernel has independent
   known-answer checks. Universal ABI refinement is separate proof work.
