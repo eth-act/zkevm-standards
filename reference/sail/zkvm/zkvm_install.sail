@@ -76,14 +76,36 @@ function zkvm_write_segments(b, phs) =
     },
   }
 
-// The bindings of the library functions whose symbols the ELF defines, in zkvm_library order.
-val zkvm_bindings : (list(zkvm_symbol), list(zkvm_library_fn)) -> list(zkvm_host_binding)
-function zkvm_bindings(syms, fs) =
+// Section-independent binding: the whole slot lies within one file-backed
+// executable segment and the file contains the four reference ABI words.
+val zkvm_slot_at : forall 'len, 'len >= 0.
+  (vector('len, bits(8)), int, zkvm_library_fn, list(zkvm_phdr)) -> bool
+function zkvm_slot_at(b, addr, f, phs) =
+  match phs {
+    [||] => false,
+    ph :: rest =>
+      if zkvm_is_load(ph) & zkvm_is_exec(ph) & ph.vaddr <= addr &
+         addr + zkvm_slot_size <= ph.vaddr + ph.filesz then {
+        let off = ph.offset + (addr - ph.vaddr);
+        zkvm_rd(b, off, 4) == zkvm_abi_marker &
+        zkvm_rd(b, off + 4, 4) == zkvm_slot_marker(f) &
+        zkvm_rd(b, off + 8, 4) == zkvm_slot_fallback(f) &
+        zkvm_rd(b, off + 12, 4) == zkvm_nop_word
+      } else zkvm_slot_at(b, addr, f, rest),
+  }
+
+val zkvm_bindings : forall 'len, 'len >= 0.
+  (vector('len, bits(8)), zkvm_range, list(zkvm_phdr), list(zkvm_library_fn)) -> list(zkvm_host_binding)
+function zkvm_bindings(b, r, phs, fs) =
   match fs {
     [||] => [||],
-    f :: rest => match zkvm_symbol_value(syms, f.symbol) {
-      Some(v) => struct { addr = v, func = f } :: zkvm_bindings(syms, rest),
-      None() => zkvm_bindings(syms, rest),
+    f :: rest => {
+      let addr = unsigned(r.base) + f.slot * zkvm_slot_size;
+      let tail = zkvm_bindings(b, r, phs, rest);
+      if emod_int(addr, 4) == 0 & addr + zkvm_slot_size <= zkvm_range_end(r) &
+         zkvm_slot_at(b, addr, f, phs) then
+        struct { addr = to_bits_truncate(addr), func = f } :: tail
+      else tail
     },
   }
 
@@ -109,22 +131,23 @@ function zkvm_reset() -> unit = {
 
 // Install a validated program: the memory profile, the memory map, the PC at the entry point,
 // sail-riscv's reset, the segment contents (file bytes, then zeros up to p_memsz), the
-// host-function bindings, and what _start needs to call main. No other register state is
+// reference ABI bindings. No other register state is
 // standardized; x1..x31 are set by the caller.
 val zkvm_install : forall 'len, 'len >= 0.
   (zkvm_memory_profile, zkvm_image, vector('len, bits(8))) -> unit
 function zkvm_install(profile, img, b) = {
-  let syms = img.elf.symbols;
   zkvm_profile = profile;
   pma_regions = zkvm_pma_regions(img.regions);
   set_pc_reset_address(to_bits_truncate(img.elf.entry));
   zkvm_reset();
-  init_model("");
+  // This model's profile validator checks the dynamic map. Sail's platform
+  // configuration validator requires every PMA interval to be page-aligned.
+  reset();
   zkvm_write_segments(b, img.elf.phdrs);
-  zkvm_host_table = zkvm_bindings(syms, zkvm_library);
-  zkvm_main = match zkvm_symbol_value(syms, "main") { Some(v) => v, None() => zeros() };
-  zkvm_gp = zkvm_symbol_value(syms, "__global_pointer$");
-  zkvm_started = false
+  zkvm_host_table = match profile.memory {
+    [||] => [||],
+    first :: _ => zkvm_bindings(b, first, img.elf.phdrs, zkvm_library),
+  }
 }
 
 // [IO6][IO7]

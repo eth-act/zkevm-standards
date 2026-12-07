@@ -10,13 +10,20 @@ open PreSail LeanRV64DExecutable.Functions
 
 namespace ZkvmRef
 
-/-- The ELF's symbol table (as parsed by Sail's `zkvm_validate`) defines `name`. -/
-def Exports (elf : zkvm_elf) (name : String) : Prop := ∃ v, zkvm_symbol_value elf.symbols name = some v
+/-- Entry address and symbols recovered from the unstripped linked artifact. This is build
+metadata. The execution loader neither parses it nor requires it. -/
+structure LinkedArtifact where
+  entry : Int
+  symbols : List (String × BitVec 64)
+
+/-- The build artifact defines `name`. -/
+def Exports (artifact : LinkedArtifact) (name : String) : Prop :=
+  ∃ address, (name, address) ∈ artifact.symbols
 
 /-- Symbols the static library must export (Sail's `zkvm_library`, `required` functions): the
 entry point, the I/O functions and every accelerator. [LIB2][LIB3][LIB4] -/
 def requiredExports : List String :=
-  (zkvm_library.filter (·.required)).map (·.symbol)
+  "_start" :: (zkvm_library.filter (·.required)).map (·.symbol)
 
 /-- Symbols the linker script must define. [LIB15] -/
 def linkerScriptSymbols : List String := ["_heap_start", "_heap_end"]
@@ -24,7 +31,7 @@ def linkerScriptSymbols : List String := ["_heap_start", "_heap_end"]
 /-- Symbols the static library may export (Sail's `zkvm_library`, the other functions: the
 accelerated memory operations). -/
 def optionalExports : List String :=
-  (zkvm_library.filter (!·.required)).map (·.symbol)
+  (zkvm_library.filter (fun f => !f.required && f.symbol != "__zkvm_ref_exit")).map (·.symbol)
 
 /-- Exactly `n` steps, if none of them is stuck. -/
 def stepN : Nat → MState → Option MState
@@ -36,7 +43,7 @@ def stepN : Nat → MState → Option MState
 
 /-- Running from `s` first reaches the return address `ra` of `s` in state `s'`. -/
 def CallReturns (s s' : MState) : Prop :=
-  ∃ n, stepN n s = some s' ∧ pc s' = xreg s 1 ∧
+  ∃ n, 0 < n ∧ stepN n s = some s' ∧ haltOf s' = none ∧ pc s' = xreg s 1 ∧
     ∀ m < n, ∀ t, stepN m s = some t → pc t ≠ xreg s 1
 
 /-- Registers a call must leave unchanged under the RISC-V psABI: the callee-saved `sp` and
@@ -49,10 +56,9 @@ def calleeSavedRegs : List (Fin 32) := [2, 3, 4, 8, 9, 18, 19, 20, 21, 22, 23, 2
 def CalleeSaved (s s' : MState) : Prop :=
   ∀ i ∈ calleeSavedRegs, xreg s' i = xreg s i
 
-/-- Bytes of stack below `sp` a library function may use. -/
-def stackReserve : Nat := 1024
+def Disjoint (a la b lb : Nat) : Prop := la = 0 ∨ lb = 0 ∨ a + la ≤ b ∨ b + lb ≤ a
 
-def Disjoint (a la b lb : Nat) : Prop := a + la ≤ b ∨ b + lb ≤ a
+def Nonwrapping (a len : Nat) : Prop := a + len ≤ 2^64
 
 /-- Every byte of `[a, a + len)` lies in a region with the given attribute. -/
 def Covered (attr : PMA → Bool) (s : MState) (a len : Nat) : Prop :=
@@ -64,12 +70,34 @@ def Readable (s : MState) (a len : Nat) : Prop :=
 
 def Writable (s : MState) (a len : Nat) : Prop := Covered (·.writable) s a len
 
-/-- The stack has `stackReserve` writable bytes below `sp`. -/
-def StackOk (s : MState) : Prop :=
-  stackReserve ≤ (xreg s 2).toNat ∧ Writable s ((xreg s 2).toNat - stackReserve) stackReserve
+/-- A call starts with an ABI-aligned stack and the amount of scratch space
+declared for this linked implementation. -/
+def AtEntry (s : MState) (entry scratch : Nat) : Prop :=
+  entry < 2^64 ∧ entry % 4 = 0 ∧ pc s = BitVec.ofNat 64 entry ∧
+  Covered (·.executable) s entry 4 ∧ haltOf s = none ∧
+  (xreg s 1).toNat % 4 = 0 ∧ pc s ≠ xreg s 1 ∧
+  let sp := (xreg s 2).toNat
+  sp % 16 = 0 ∧ scratch ≤ sp ∧ Writable s (sp - scratch) scratch
 
-/-- A call is about to start at `entry` with a usable stack. -/
-def AtEntry (s : MState) (entry : Nat) : Prop := pc s = BitVec.ofNat 64 entry ∧ StackOk s
+/-- Admissible C operands and nonaliasing between those operands and the
+callee's declared scratch space. Uninitialized bytes are outside read domains. -/
+def DefinedMemCall (f : zkvm_library_fn) (s : MState) (scratch : Nat) : Prop :=
+  let a := (xreg s 10).toNat
+  let b := (xreg s 11).toNat
+  let n := (xreg s 12).toNat
+  let stack := (xreg s 2).toNat - scratch
+  let rangeOk := fun addr => Nonwrapping addr n ∧ Disjoint addr n stack scratch
+  match f.kind with
+  | .ZKVM_MEMCPY => rangeOk a ∧ rangeOk b ∧ Writable s a n ∧ Readable s b n ∧ Disjoint a n b n
+  | .ZKVM_MEMMOVE => rangeOk a ∧ rangeOk b ∧ Writable s a n ∧ Readable s b n
+  | .ZKVM_MEMSET => rangeOk a ∧ Writable s a n
+  | .ZKVM_MEMCMP => rangeOk a ∧ rangeOk b ∧ Readable s a n ∧ Readable s b n
+  | _ => False
+
+def MemReturnMatches (f : zkvm_library_fn) (vendor reference : BitVec 64) : Prop :=
+  match f.kind with
+  | .ZKVM_MEMCMP => Int.sign (vendor.truncate 32).toInt = Int.sign (reference.truncate 32).toInt
+  | _ => vendor = reference
 
 /-- `s` with no host-function bindings: the code at every symbol runs as instructions. -/
 def native (s : MState) : MState :=

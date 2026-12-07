@@ -3,7 +3,7 @@
 Package `zkvm-ref`, depending on the Lean model generated from Sail
 (`../build/lean/Lean_RV64D_executable`, see `../scripts/build-lean.sh`). The platform, including the
 loader, host-function semantics and machine initialisation, is Sail (`../sail`); this package
-decodes input files, runs the step, and holds the statements and the executable. See
+decodes input files, runs the step, and holds the statements and executable interfaces. See
 [`../README.md`](../README.md) for the placement rule.
 
 | Module                       | Contents                                                     |
@@ -26,31 +26,29 @@ decodes input files, runs the step, and holds the statements and the executable.
 | `ZkvmRef/LoaderSpec.lean`    | statements about the reference loader: `SegmentsLoaded`,     |
 |                              | `PcAtEntry`, `GuardsUnmapped`, `WXRespected`,                |
 |                              | `ExecMatchesProfile`, `LoaderCorrect`                        |
-| `ZkvmRef/Compliance.lean`    | compliance statements: for zkVMs `Halts`, `Rejects`, `ZkVM`, |
-|                              | `LoaderConforms`, `ExecutionConforms`, `Type1Sound`,         |
-|                              | `Type2Sound`, `Type1Complete`, `Compliant`; for vendor       |
-|                              | static libraries `StaticLibraryConforms`, `ImplementsHost`   |
-| `Main/Run.lean`              | executable `zkvm-run` (arguments: optional `--canary`,       |
-|                              | PROFILE, ELF, INPUT, optional FUEL): validates, boots and    |
-|                              | runs one guest, then prints one line `outcome=<…>`           |
-|                              | `output=<hex>` `misaligned=<N>` and exits 0; if the loader   |
-|                              | rejects the ELF, prints `REJECT` and the message and exits   |
-|                              | 2; `--validate PROFILE ELF` and `--check-exec-decodes        |
-|                              | PROFILE ELF` (see below)                                     |
+| `ZkvmRef/Compliance.lean`    | component predicates, including `LoaderConforms` (model    |
+|                              | agreement), `HaltsFrom`, `Halts`, `NeverStuck`, `Type1Sound`, |
+|                              | `Type2Sound`, `StaticLibraryConforms`, `ImplementsHost`      |
+| `Main/ElfCheck.lean`         | external `sail-elf-check`: loader and decode observations   |
+| `Main/Termination.lean`      | internal `sail-termination-check`: finite guest witnesses   |
 
-Statements are definitions of type `Prop`; nothing is proved and there are no axioms.
+`ZkvmRef.Proofs` builds the current terminal-stability, terminal-uniqueness,
+loader-acceptance bridge, and reachable-state progress implications. Run
+`lake env lean AuditProofs.lean` to check their axiom dependencies against
+the documented Lean kernel allowlist. The guest progress implication requires
+an invariant and a proof of progress for its running states.
 
-`zkvm-run [--canary] PROFILE ELF INPUT [FUEL]` (default fuel 50000000 steps) validates and boots the
-ELF, runs it and prints
-`outcome=<success|failure:N|fault|unspecified:NAME|lean_out_of_fuel|stuck:MSG> output=<hex> misaligned=<N>`
-(exit 0), or `REJECT <message>` (exit 2) when the loader rejects the ELF or the input does not fit
-the input region; other errors exit 1. Integer registers `x1`…`x31` start at 0, or at a distinct
-nonzero pattern with `--canary`.
+`sail-termination-check [--canary] PROFILE ELF INPUT [FUEL]` (default fuel 50000000 steps)
+boots a fixture and prints `outcome=<success|failure:N|fault|lean_out_of_fuel|stuck:MSG>
+output=<hex> misaligned=<N>` (exit 0). The loader can refuse the artifact or oversized
+input with `REJECT <message>` (exit 2); other errors exit 1. `--canary` selects a distinct
+nonzero initial pattern instead of all zero registers. `--sample-prefix` requires explicit
+fuel and prints the budget and register sample before the outcome line. `lean_out_of_fuel`
+and `stuck:*` are model observations, not guest faults.
 
-`zkvm-run --validate PROFILE ELF` runs only the loader's checks and prints `OK` (exit 0) or
-`REJECT <message>` (exit 2). `zkvm-run --check-exec-decodes PROFILE ELF` validates likewise, then
-checks that every 4-byte word of each `PF_X`-only segment decodes as an RV64IM instruction (Sail's
-`zkvm_exec_undecodable`): `OK` (exit 0) or `UNDECODABLE 0x<address>` of the first word that does not
-(exit 3).
+`sail-elf-check --validate PROFILE ELF` reports `OK` (exit 0) or `REJECT <message>` (exit 2)
+without booting. `sail-elf-check --check-exec-decodes PROFILE ELF` also reports the first
+undecodable word in a file-backed execute-only segment as `UNDECODABLE 0x<address>` (exit 3).
+Argument, profile, I/O and model errors exit 1. Neither command establishes prose compliance.
 
 Build with `../scripts/build-lean.sh`, or `lake build` here once the model is generated.

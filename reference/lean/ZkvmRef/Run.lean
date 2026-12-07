@@ -8,9 +8,9 @@ open PreSail LeanRV64DExecutable.Functions
 
 namespace ZkvmRef
 
-/-- One machine step (`zkvm_step`): the host function bound to an aligned PC,
-or one instruction step. `.error` if the model is stuck, for example on a read
-of an unset register or memory byte, or on a step after the run has halted. -/
+/-- One machine step (`zkvm_step`): the host function bound to the PC if there is one, else one
+instruction. `.error` if the model is stuck, for example on a read of a register or memory byte
+that has no value, or on a step after the run has halted (a Sail assertion). -/
 def step (s : MState) : Except String MState :=
   (·.2) <$> runM (zkvm_step ()) s
 
@@ -21,7 +21,6 @@ inductive Outcome
   | success
   | failure (code : UInt32)
   | fault
-  | unspecified (name : String)
   | leanOutOfFuel
   | stuck (msg : String)
   deriving DecidableEq, Repr
@@ -37,7 +36,6 @@ def Outcome.ofHalt : zkvm_outcome → Outcome
   | .ZKVM_Success () => .success
   | .ZKVM_Failure c => .failure (UInt32.ofNat c.toNat)
   | .ZKVM_Fault () => .fault
-  | .ZKVM_Unspecified n => .unspecified n
 
 /-- Step until the run halts or is stuck, or `fuel` steps have run; returns the observation and
 the final state. -/
@@ -55,8 +53,7 @@ def runFinal : Nat → MState → Observation × MState
 
 def run (fuel : Nat) (s : MState) : Observation := (runFinal fuel s).1
 
-/-- Outcomes that end a run on the guest's behalf. `unspecified` is not one: the standards do
-not say what an accelerator call does. -/
+/-- Outcomes that end a run on the guest's behalf. -/
 def Terminal : Outcome → Prop
   | .success => True
   | .failure _ => True

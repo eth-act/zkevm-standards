@@ -10,7 +10,7 @@ Run from anywhere; outputs go to `../build/` (ignored).
 |                      | `sail-riscv/config/config.json.in` and the overlays in      |                                      |
 |                      | `config/`                                                   |                                      |
 | `build-lean.sh`      | runs the two above, generates the Lean model from           | `build/lean/Lean_RV64D_executable/`, |
-|                      | `sail-riscv/model/riscv.sail_project` and                   | `lean/.lake/build/bin/zkvm-run`      |
+|                      | `sail-riscv/model/riscv.sail_project` and                   | `sail-elf-check`, `sail-termination-check` |
 |                      | `sail/zkvm.sail_project` (modules `I_insts M_insts postlude |                                      |
 |                      | zkvm_extension_fallback zkvm_machine`), patches two         |                                      |
 |                      | generated-code issues, builds the model and `lean/`         |                                      |
