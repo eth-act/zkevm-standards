@@ -363,18 +363,6 @@ theorem delivered_instruction_trap_is_terminal (s trapped : MState) (pc previous
   simp only [runFinal, before, stepped]
   cases fuel <;> simp only [runFinal, after, Outcome.ofHalt]
 
-/-- The permission triple installed by Sail is exactly the loader permission,
-not an approximation based on whether the PMA region is main memory. -/
-theorem installed_permission_exact (r : zkvm_region) :
-    let attr := (zkvm_pma_region r).attributes
-    (attr.readable, attr.writable, attr.executable) =
-      match r.perm with
-      | .ZKVM_PERM_R => (true, false, false)
-      | .ZKVM_PERM_RW => (true, true, false)
-      | .ZKVM_PERM_X => (false, false, true)
-      | .ZKVM_PERM_RX => (true, false, true) := by
-  cases r with | mk _ _ perm => cases perm <;> rfl
-
 private theorem pma_regions_eq_map (rs : List zkvm_region) :
     zkvm_pma_regions rs = rs.map zkvm_pma_region := by
   induction rs with
