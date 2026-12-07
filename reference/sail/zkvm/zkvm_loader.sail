@@ -511,11 +511,28 @@ function zkvm_paint_segments(ps, phs) =
     },
   }
 
-// Validate an ELF against the memory profile and compute its memory map. The checks run in a
-// fixed order; the first failure is reported.
-val zkvm_validate : forall 'len, 'len >= 0.
+// [LIB2][LIB3][LIB9]
+// Symbols the loader requires: the library entry point and I/O functions, and the guest's main.
+let zkvm_required_symbols : list(string) =
+  [| zkvm_library_symbol(zkvm_library, ZKVM_START), "main",
+     zkvm_library_symbol(zkvm_library, ZKVM_READ_INPUT),
+     zkvm_library_symbol(zkvm_library, ZKVM_WRITE_OUTPUT) |]
+
+val zkvm_first_missing : (list(zkvm_symbol), list(string)) -> option(string)
+function zkvm_first_missing(syms, names) =
+  match names {
+    [||] => None(),
+    n :: rest => match zkvm_symbol_value(syms, n) {
+      None() => Some(n),
+      Some(_) => zkvm_first_missing(syms, rest),
+    },
+  }
+
+// Validate the ELF and its page layout independently of native host bindings.
+// The checks run in a fixed order; the first failure is reported.
+val zkvm_validate_elf : forall 'len, 'len >= 0.
   (zkvm_memory_profile, vector('len, bits(8))) -> result(zkvm_image, string)
-function zkvm_validate(p, b) = {
+function zkvm_validate_elf(p, b) = {
   if not(zkvm_profile_bounds_valid(p)) then return Err("invalid profile address bounds");
   let size = length(b);
   // Header.
@@ -536,9 +553,8 @@ function zkvm_validate(p, b) = {
     return Err("program headers outside the file");
   var phdrs : list(zkvm_phdr) = [||];
   foreach (i from phnum - 1 downto 0) phdrs = zkvm_parse_phdr(b, phoff + i * 56) :: phdrs;
-  let elf : zkvm_elf = struct { entry = zkvm_rd(b, 24, 8), phdrs = phdrs, symbols = zkvm_parse_symbols(b) };
-  // [ELF9][ELF10] the image comes from the PT_LOAD program headers only; section headers are
-  // read only for symbols
+  let elf : zkvm_elf = struct { entry = zkvm_rd(b, 24, 8), phdrs = phdrs, symbols = [||] };
+  // [ELF9][ELF10] the image comes from the PT_LOAD program headers only.
   let loads = zkvm_loads(phdrs);
   // Segments.
   match zkvm_check_segments(p, size, loads) { Some(m) => return Err(m), None() => () };
@@ -571,3 +587,20 @@ function zkvm_validate(p, b) = {
   if zkvm_maps_into(ps, zkvm_stack_guard(p)) then return Err("stack guard page is mapped");
   Ok(struct { elf = elf, regions = zkvm_regions_of(zkvm_sort_pages(ps)) })
 }
+
+// The native reference binds its host library through the ELF's symbols.
+// Check those bindings after ELF admission, preserving its diagnostic precedence.
+val zkvm_validate : forall 'len, 'len >= 0.
+  (zkvm_memory_profile, vector('len, bits(8))) -> result(zkvm_image, string)
+function zkvm_validate(p, b) =
+  match zkvm_validate_elf(p, b) {
+    Err(m) => Err(m),
+    Ok(img) => {
+      let syms = zkvm_parse_symbols(b);
+      match zkvm_first_missing(syms, zkvm_required_symbols) {
+        Some(n) => Err("missing symbol " ^ n),
+        None() => Ok(struct { elf = struct { entry = img.elf.entry, phdrs = img.elf.phdrs,
+                                             symbols = syms }, regions = img.regions }),
+      }
+    },
+  }

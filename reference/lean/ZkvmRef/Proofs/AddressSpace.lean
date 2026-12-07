@@ -25,12 +25,31 @@ private theorem memory_in_space_iff (space : zkvm_address_space) (rs : List zkvm
   | nil => simp [zkvm_memory_in_space]
   | cons r rs ih => simp [zkvm_memory_in_space, range_in_space_iff, ih]
 
+/-- The native symbol check can reject a valid ELF layout, but cannot change
+the entry, program headers, or regions that the generic validator admitted. -/
+theorem native_validation_layout {n : Nat} (p : MemoryProfile) (file : Vector (BitVec 8) n)
+    (img : Image) (accepted : zkvm_validate p file = .Ok img) :
+    ∃ core, zkvm_validate_elf p file = .Ok core ∧
+      core.elf.entry = img.elf.entry ∧ core.elf.phdrs = img.elf.phdrs ∧ core.regions = img.regions := by
+  unfold zkvm_validate at accepted
+  cases generic : zkvm_validate_elf p file with
+  | Err message => simp [generic] at accepted
+  | Ok core =>
+    simp only [generic] at accepted
+    cases missing : zkvm_first_missing (zkvm_parse_symbols file) zkvm_required_symbols with
+    | some name => simp [missing] at accepted
+    | none =>
+      simp only [missing, Sail.Result.Ok.injEq] at accepted
+      cases accepted
+      exact ⟨core, rfl, rfl, rfl, rfl⟩
+
 /-- A successful validation has checked the declared space and all mapped profile ranges. -/
 theorem validated_profile_bounds {n : Nat} (p : MemoryProfile) (file : Vector (BitVec 8) n)
     (img : Image) (accepted : zkvm_validate p file = .Ok img) :
     zkvm_profile_bounds_valid p = true := by
+  obtain ⟨core, layout, _, _, _⟩ := native_validation_layout p file img accepted
   cases valid : zkvm_profile_bounds_valid p with
-  | false => simp [zkvm_validate, ExceptM.run, valid, LeanRV64DExecutable.Functions.not] at accepted
+  | false => simp [zkvm_validate_elf, ExceptM.run, valid, LeanRV64DExecutable.Functions.not] at layout
   | true => rfl
 
 /-- Nonempty input, stack and loadable RAM ranges all fit inside the same declared space. -/

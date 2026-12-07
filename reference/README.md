@@ -75,6 +75,17 @@ The base layer holds the machine, the loader core and the run loop. Each standar
 table in the standard's README; `scripts/check-requirements.py` checks that every requirement the
 reference enforces is tagged `[ID]` where it is enforced.
 
+## What the proof demo shows
+
+Start with [the selected system guarantees](lean/ZkvmRef/Guarantees.lean): each entry states what
+the executable Sail model guarantees and under which premises. The rest of the audit checks
+supporting lemmas; its size is not a measure of compliance.
+
+To check a client against the reference, prove that its loader admits the same ELFs for the chosen
+profile and that its execution matches the reference's terminal observations under
+[`Compliance.lean`](lean/ZkvmRef/Compliance.lean). Verifier soundness is a separate client
+obligation. These reference proofs do not discharge any of those obligations for a vendor.
+
 ## Build and test
 
 Prerequisites: `riscv64-unknown-elf-gcc`, `z3`, `elan`, `python3`, and network access for the Sail
@@ -83,6 +94,8 @@ release and the `lean-sail` dependency. From the repository root:
 ```sh
 git submodule update --init reference/sail-riscv
 reference/scripts/build-lean.sh      # generate the Lean model, build it and reference/lean
+(cd reference/lean && lake env lean ZkvmRef/Guarantees.lean) # selected system guarantees
+(cd reference/lean && lake env lean AuditProofs.lean)       # supporting proof audit
 python3 reference/tests/run.py       # guests (with zero and canary registers) and loader rejections
 python3 reference/scripts/check-requirements.py   # requirement IDs are tagged in the reference
 ```
@@ -112,7 +125,8 @@ the commit if the formatter cannot run.
   has no initial value (see [`sail/README.md`](sail/README.md)), makes a run `stuck`: the generated
   model has no value for it.
 - Host functions are bound through the ELF symbol table, although the ELF standard builds the image
-  from program headers only.
+  from program headers only; the loader rejects ELFs without `_start`, `main`, `read_input` or
+  `write_output` (#54).
 
 ## Layout
 

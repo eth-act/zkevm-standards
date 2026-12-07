@@ -232,6 +232,19 @@ def accepted(name, elf_bytes, outcome, output, profile="reference-x", *, fuel=No
            f"got {got_outcome} {got_output!r}")
 
 
+def missing_symbol_elf():
+    """exit3.c linked against a library that defines only `_start`."""
+    workdir = BUILD / "reject" / "missing-symbol-build"
+    workdir.mkdir(parents=True, exist_ok=True)
+    stub = workdir / "start_only.S"
+    stub.write_text("  .section .text\n  .balign 4\n  .globl _start\n_start:\n  unimp\n")
+    obj = workdir / "start_only.o"
+    subprocess.run([CC, *CFLAGS, "-c", str(stub), "-o", str(obj)], check=True)
+    elf = workdir / "exit3.elf"
+    link(REF / "tests" / "guests" / "exit3.c", BUILD / "reference-x" / "link.ld", [obj], elf)
+    return elf.read_bytes()
+
+
 def exec_decodes(profile, elf):
     """`zkvm-run --check-exec-decodes` accepts an ELF whose execute-only segment holds only
     instructions."""
@@ -289,15 +302,15 @@ def address_space_endpoints():
     check("address-space profile range overrun", invalid, elf, 2, "REJECT invalid profile address bounds")
 
 
-def check_admission(name, data, expected, profile):
-    directory = BUILD / "admission"
+def check_native_validation(name, data, expected, profile):
+    directory = BUILD / "native-validation"
     directory.mkdir(parents=True, exist_ok=True)
     elf = directory / f"{profile}-{name}.elf"
     elf.write_bytes(data)
     result = subprocess.run([str(ZKVM_RUN), "--validate", str(profile_path(profile)), str(elf)],
                             capture_output=True, text=True)
     status = 0 if expected == "OK" else 2
-    report(f"admission {profile}/{name} -> {expected}",
+    report(f"native validation {profile}/{name} -> {expected}",
            result.returncode == status and result.stdout.strip() == expected,
            f"exit {result.returncode} printed {result.stdout.strip()!r}{result.stderr.strip()!r}")
 
@@ -316,16 +329,19 @@ def elf_image_cases():
             for offset in loads)
         payload_end = max(table_end, last_payload_end)
 
-        # Native host dispatch needs the symbol table. These are admission tests only.
+        # These remain valid ELF layouts, but native execution requires symbol bindings.
         stripped = bytearray(original[:payload_end])
         struct.pack_into("<Q", stripped, 40, 0)  # e_shoff
         struct.pack_into("<HHH", stripped, 58, 0, 0, 0)  # e_shentsize, e_shnum, e_shstrndx
-        check_admission("stripped-to-payload", stripped, "OK", profile)
-        check_admission("stripped-with-unmapped-tail", stripped + b"\x8a\x00\xff", "OK", profile)
-        check_admission("truncated-table", stripped[:table_end - 1],
-                        "REJECT program headers outside the file", profile)
-        check_admission("truncated-payload", stripped[:last_payload_end - 1],
-                        f"REJECT segment {last_vaddr:#x}: file data outside the file", profile)
+        check_native_validation("stripped-to-payload", stripped, "REJECT missing symbol _start", profile)
+        check_native_validation("stripped-with-unmapped-tail", stripped + b"\x8a\x00\xff",
+                                "REJECT missing symbol _start", profile)
+        rejection(f"{profile}-stripped-boot", stripped, "missing symbol _start", profile)
+        check_native_validation("unmapped-tail-with-symbols", original + b"\x8a\x00\xff", "OK", profile)
+        check_native_validation("truncated-table", stripped[:table_end - 1],
+                                "REJECT program headers outside the file", profile)
+        check_native_validation("truncated-payload", stripped[:last_payload_end - 1],
+                                f"REJECT segment {last_vaddr:#x}: file data outside the file", profile)
 
         # Reverse only PT_LOAD records; the section-backed host bindings stay intact.
         swapped = bytearray(original)
@@ -418,6 +434,7 @@ def main():
     rejection("segment-in-input", patched(both(phdr_field(2, 16, "<Q", lambda v: 0x40000000),
                                                phdr_field(2, 24, "<Q", lambda v: 0x40000000))),
               "segment page 0x40000000 outside memory")
+    rejection("missing-symbol", missing_symbol_elf(), "missing symbol read_input")
     address_space_endpoints()
     exec_decodes("reference-x", BUILD / "reference-x" / "echo.elf")
     elf_image_cases()

@@ -475,7 +475,7 @@ set_option maxRecDepth 8192 in
 set_option maxHeartbeats 4000000 in
 private theorem validated_elf_shape {len : Nat} (p : MemoryProfile) (file : Vector (BitVec 8) len)
     (profileOK : zkvm_profile_bounds_valid p = true) :
-    match zkvm_validate p file with
+    match zkvm_validate_elf p file with
     | .Ok img =>
       ElfAdmitted p file ∧ img.elf.entry = elfWord file 24 8 ∧
       img.elf.phdrs = elfProgramHeaders file (elfWord file 32 8) (elfWord file 56 2).toNat ∧
@@ -486,7 +486,7 @@ private theorem validated_elf_shape {len : Nat} (p : MemoryProfile) (file : Vect
   have parse := parse_headers_return file (zkvm_rd file 32 8) (zkvm_rd file 56 2) readCount
   unfold parseHeaderStep at parse
   simp only [down, read_word8, read_word2] at parse
-  unfold zkvm_validate ExceptM.run
+  unfold zkvm_validate_elf ExceptM.run
   simp only [Vector.length, bind_pure, read_word1, read_word2, read_word4, read_word8,
     Bool.or_eq_true, bne_iff_ne, decide_eq_true_eq, profileOK,
     show LeanRV64DExecutable.Functions.not true = false from rfl, Bool.false_eq_true, if_false]
@@ -602,14 +602,15 @@ private theorem validated_elf_shape {len : Nat} (p : MemoryProfile) (file : Vect
               contradiction
       · simp [aligned, ElfAdmitted]
 
-/-- On a bounded profile, the validator accepts exactly the independently admitted ELFs
-whose loadable pages fit the profile's native memory layout. -/
+/-- On a bounded profile, the generic validator accepts exactly the independently
+admitted ELFs whose loadable pages fit the profile's native memory layout.
+The native host-symbol check is not an ELF layout condition. -/
 theorem elf_validation_iff {len : Nat} (p : MemoryProfile) (file : Vector (BitVec 8) len)
     (profileOK : zkvm_profile_bounds_valid p = true) :
-    (∃ img, zkvm_validate p file = .Ok img) ↔
+    (∃ img, zkvm_validate_elf p file = .Ok img) ↔
       ElfAdmitted p file ∧ ∃ regions, elfLayoutRegions p (elfLoadHeaders file) = .Ok regions := by
   have shape := validated_elf_shape p file profileOK
-  cases h : zkvm_validate p file with
+  cases h : zkvm_validate_elf p file with
   | Ok img =>
     simp only [h] at shape
     exact ⟨fun _ => ⟨shape.1, _, shape.2.2.2⟩, fun _ => ⟨img, rfl⟩⟩
@@ -625,9 +626,10 @@ theorem validated_elf_fields {len : Nat} (p : MemoryProfile) (file : Vector (Bit
     (img : Image) (valid : zkvm_validate p file = .Ok img) :
     ElfAdmitted p file ∧ img.elf.entry = elfWord file 24 8 ∧
       img.elf.phdrs = elfProgramHeaders file (elfWord file 32 8) (elfWord file 56 2).toNat := by
+  obtain ⟨core, layout, entry, headers, _⟩ := native_validation_layout p file img valid
   have shape := validated_elf_shape p file (validated_profile_bounds p file img valid)
-  rw [valid] at shape
-  exact ⟨shape.1, shape.2.1, shape.2.2.1⟩
+  rw [layout] at shape
+  exact ⟨shape.1, entry.symm.trans shape.2.1, headers.symm.trans shape.2.2.1⟩
 
 /-- The real ELF validator cannot produce a memory map without passing the
 two page-intersection checks on its pre-coalesced layout. -/
@@ -635,9 +637,10 @@ theorem validated_has_checked_layout {len : Nat} (p : MemoryProfile)
     (file : Vector (BitVec 8) len) (img : Image) (valid : zkvm_validate p file = .Ok img) :
     ∃ ps, img.regions = zkvm_regions_of (zkvm_sort_pages ps) ∧
       zkvm_maps_into ps zkvm_null_page = false ∧ zkvm_maps_into ps (zkvm_stack_guard p) = false := by
+  obtain ⟨core, layout, _, _, regions⟩ := native_validation_layout p file img valid
   have shape := validated_elf_shape p file (validated_profile_bounds p file img valid)
-  rw [valid] at shape
-  have mapped := shape.2.2.2
+  rw [layout] at shape
+  have mapped := shape.2.2.2.trans (congrArg Sail.Result.Ok regions)
   unfold elfLayoutRegions at mapped
   cases paint : zkvm_paint_segments (elfProfilePages p) (zkvm_sorted_nonempty (elfLoadHeaders file)) with
   | Err message =>
@@ -685,14 +688,15 @@ theorem validated_installer_footprints {len : Nat} (p : MemoryProfile) (file : V
     ⟨fileSizes h mem, fileFits⟩⟩
 
 /-- A permutation of load headers, with unchanged entry and header checks,
-cannot change admission or the validator's physical memory regions. -/
+cannot change generic ELF admission or the validator's physical memory regions.
+Native executable admission separately requires host bindings. -/
 theorem elf_load_permutation {len : Nat} (p : MemoryProfile) (a b : Vector (BitVec 8) len)
-    (img : Image) (valid : zkvm_validate p a = .Ok img) (header : ElfHeaderFits b)
+    (img : Image) (valid : zkvm_validate_elf p a = .Ok img) (header : ElfHeaderFits b)
+    (profileOK : zkvm_profile_bounds_valid p = true)
     (entry : elfWord a 24 8 = elfWord b 24 8)
     (permutation : (elfLoadHeaders a).Perm (elfLoadHeaders b)) :
-    ∃ other, zkvm_validate p b = .Ok other ∧ other.elf.entry = img.elf.entry ∧
+    ∃ other, zkvm_validate_elf p b = .Ok other ∧ other.elf.entry = img.elf.entry ∧
       other.regions = img.regions := by
-  have profileOK := validated_profile_bounds p a img valid
   have original := validated_elf_shape p a profileOK
   simp only [valid] at original
   obtain ⟨_, sizes, separated, aligned, inside, boot⟩ := original.1

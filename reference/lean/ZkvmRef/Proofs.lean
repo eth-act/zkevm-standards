@@ -7,3 +7,4 @@ import ZkvmRef.Proofs.TargetReset
 import ZkvmRef.Proofs.Loader
 import ZkvmRef.Proofs.AddressSpace
 import ZkvmRef.Proofs.PhysicalAccess
+import ZkvmRef.Proofs.Startup

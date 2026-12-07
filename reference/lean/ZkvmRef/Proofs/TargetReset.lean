@@ -212,18 +212,6 @@ theorem native_word_fetch_from_halfwords (s : MState) (pc misaValue : BitVec 64)
     bne_self_eq_false, Bool.false_and, Bool.false_or, Bool.and_false, firstHalf, notRvc, secondHalf]
   rfl
 
-/-- The native installer maps RW regions as main memory and does not request
-an alignment exception for scalar loads and stores in those regions.
-This does not waive footprint, permission, or initialized-byte checks. -/
-theorem native_rw_region_scalar_permissions (r : zkvm_region)
-    (rw : r.perm = .ZKVM_PERM_RW) :
-    (zkvm_pma_region r).attributes.mem_type = .MainMemory ∧
-      (zkvm_pma_region r).attributes.readable = true ∧
-      (zkvm_pma_region r).attributes.writable = true ∧
-      (zkvm_pma_region r).attributes.executable = false ∧
-      (zkvm_pma_region r).attributes.misaligned_exceptions.load_store = none := by
-  simp [zkvm_pma_region, rw] <;> rfl
-
 /-- Build the control-flow boundary from an aligned instruction's checked
 halfword reads and the native register controls. The probe is independently a
 four-byte read; the two halfword checks do not imply this access succeeds. -/
