@@ -5,4 +5,4 @@ import ZkvmRef.Run
 import ZkvmRef.StaticLibrary
 import ZkvmRef.LoaderSpec
 import ZkvmRef.Compliance
-import ZkvmRef.Proofs
+import ZkvmRef.Guarantees

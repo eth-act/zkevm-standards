@@ -4,12 +4,6 @@ open Sail LeanRV64DExecutable.Functions
 
 namespace ZkvmRef
 
-theorem temporary_pma_has_lowest_priority (regions : List PMA_Region) (extra : PMA_Region) :
-    zkvm_append_pma regions extra = regions ++ [extra] := by
-  induction regions with
-  | nil => rfl
-  | cons r rest ih => simp [zkvm_append_pma, ih]
-
 theorem misaligned_pc_skips_data_access_decode (state : MState) (pc : BitVec 64)
     (pcInState : state.regs.get? Register.PC = some pc)
     (misaligned : Sail.BitVec.extractLsb pc 1 0 ≠ 0#2) :

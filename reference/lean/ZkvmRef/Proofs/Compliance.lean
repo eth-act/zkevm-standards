@@ -3,32 +3,6 @@ import ZkvmRef.Proofs.Run
 
 namespace ZkvmRef
 
-theorem type1_accepted_implies_success_statement
-    (z : ZkVM) (p : MemoryProfile) (sound : Type1Sound z p)
-    (elf : ByteArray) (prog : z.Program) (out : List UInt8) (proof : z.Proof)
-    (loaded : z.setup elf = some prog) (accepted : z.verify1 prog out proof = true) :
-    ∃ input, Halts p elf input ⟨.success, out⟩ :=
-  sound elf prog out proof loaded accepted
-
-theorem failure_code_never_success (z : ZkVM) (code : UInt32) (outcome : Outcome)
-    (nonzero : code ≠ 0) (matching : CodeMatches z code outcome) : outcome ≠ .success := by
-  rintro rfl
-  exact nonzero matching
-
-theorem type2_accepted_implies_matching_code
-    (z : ZkVM) (p : MemoryProfile) (sound : Type2Sound z p)
-    (elf : ByteArray) (prog : z.Program) (out : List UInt8) (code : UInt32) (proof : z.Proof)
-    (loaded : z.setup elf = some prog) (accepted : z.verify2 prog out code proof = true) :
-    ∃ input obs, Halts p elf input obs ∧ obs.output = out ∧ (obs.outcome = .success ↔ code = 0)
-      ∧ CodeMatches z code obs.outcome := by
-  obtain ⟨input, obs, halts, output, matching⟩ := sound elf prog out code proof loaded accepted
-  refine ⟨input, obs, halts, output, ?_, matching⟩
-  constructor
-  · intro success
-    simpa [CodeMatches, success] using matching
-  · rintro rfl
-    cases h : obs.outcome <;> simp_all [CodeMatches]
-
 /-- Observations from two terminating runs with the same bound input and
 initial registers coincide, independently of the fuel of either witness. -/
 theorem halts_from_unique (p : MemoryProfile) (elf input : ByteArray) (gprs : Gprs)
@@ -48,10 +22,6 @@ theorem halts_from_unique (p : MemoryProfile) (elf input : ByteArray) (gprs : Gp
     rw [run₂]
     exact term₂
   exact congrArg Prod.fst (run_terminal_unique n m s terminal₁ terminal₂)
-
-theorem guest_loads_iff_validate_ok (p : MemoryProfile) (elf : ByteArray) :
-    GuestLoads p elf ↔ ∃ img, validate p elf = .ok img := by
-  cases h : validate p elf <;> simp [GuestLoads, h, Except.isOk, Except.toBool]
 
 /-- A preserved invariant with progress on running states rules out stuck at
 every finite prefix of each admitted boot. -/

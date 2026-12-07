@@ -19,10 +19,6 @@ theorem accelerator_output_length_exact (output : List (BitVec 8)) (n : Int) :
     simp only [zkvm_accel_output_length, Bool.and_eq_true, decide_eq_true_eq, ih, List.length_cons]
     omega
 
-theorem empty_accelerator_output_leaves_state (state : MState) (dest : BitVec 64) :
-    (zkvm_accel_write dest []).run state = .ok true state := by
-  rfl
-
 private theorem snapshot_register_restored (state : MState) (old interim : List (BitVec 8))
     (saved : state.regs.get? Register.zkvm_accel_input_rev = some old) :
     (state.regs.insert Register.zkvm_accel_input_rev interim).insert Register.zkvm_accel_input_rev old

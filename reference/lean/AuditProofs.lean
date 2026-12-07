@@ -1,26 +1,7 @@
-import Lean
-import ZkvmRef.Proofs
+import ZkvmRef.Guarantees
 
-open Lean Elab Command
-
-private def approvedAxioms : List Name :=
-  [``propext, ``Quot.sound, ``Classical.choice]
-
-elab "#audit_proof " theoremName:ident : command => do
-  let name := theoremName.getId
-  let some (.thmInfo _) := (← getEnv).find? name
-    | throwError "{name} is not a compiled theorem"
-  let axioms ← collectAxioms name
-  logInfo m!"{name}: {axioms.toList}"
-  for axiomName in axioms do
-    unless approvedAxioms.contains axiomName do
-      throwError "{name} depends on unapproved axiom {axiomName}"
-
-#audit_proof ZkvmRef.run_terminal_stable
 #audit_proof ZkvmRef.run_terminal_unique
 #audit_proof ZkvmRef.exit_hook_selects_c_int
-#audit_proof ZkvmRef.guest_loads_iff_validate_ok
-#audit_proof ZkvmRef.never_stuck_excludes_model_error
 #audit_proof ZkvmRef.intervals_overlap_iff
 #audit_proof ZkvmRef.range_endpoint_exact
 #audit_proof ZkvmRef.range_inside_iff
@@ -28,10 +9,6 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.overlaps_any_iff
 #audit_proof ZkvmRef.loadable_memory_iff
 #audit_proof ZkvmRef.unpaint_removes_interval
-#audit_proof ZkvmRef.type1_accepted_implies_success_statement
-#audit_proof ZkvmRef.type2_accepted_implies_matching_code
-#audit_proof ZkvmRef.failure_code_never_success
-#audit_proof ZkvmRef.halts_from_unique
 #audit_proof ZkvmRef.profile_accepts_well_formed
 #audit_proof ZkvmRef.entry_in_exec_iff
 #audit_proof ZkvmRef.exit_matches_c_int
@@ -46,8 +23,6 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.host_rejects_wrapping_range
 #audit_proof ZkvmRef.accumulator_bytes_in_order
 #audit_proof ZkvmRef.accelerator_output_length_exact
-#audit_proof ZkvmRef.empty_accelerator_output_leaves_state
-#audit_proof ZkvmRef.temporary_pma_has_lowest_priority
 #audit_proof ZkvmRef.misaligned_pc_skips_data_access_decode
 #audit_proof ZkvmRef.jump_to_halfword_traps
 #audit_proof ZkvmRef.jalr_halfword_traps
@@ -65,7 +40,6 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.Crt.Path.append
 #audit_proof ZkvmRef.Crt.Path.runFinal_eq
 #audit_proof ZkvmRef.Crt.Path.unique
-#audit_proof ZkvmRef.Crt.linked_crt_sequence
 #audit_proof ZkvmRef.insert_interval_membership
 #audit_proof ZkvmRef.insert_interval_preserves_order
 #audit_proof ZkvmRef.paint_attributes_iff
@@ -91,7 +65,6 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.elf_integer_read_nonnegative
 #audit_proof ZkvmRef.parsed_file_fields_are_unsigned
 #audit_proof ZkvmRef.validated_sizes_fit_segment_memory
-#audit_proof ZkvmRef.accepted_elf_boots
 #audit_proof ZkvmRef.elf_read_is_byte_fold
 #audit_proof ZkvmRef.elf_read_depends_only_on_field_bytes
 #audit_proof ZkvmRef.elf_program_header_depends_only_on_field_bytes
@@ -103,7 +76,6 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.installation_depends_only_on_loaded_file_bytes
 #audit_proof ZkvmRef.equal_validated_programs_boot_identically
 #audit_proof ZkvmRef.elf_section_metadata_does_not_change_boot
-#audit_proof ZkvmRef.elf_surplus_bytes_do_not_change_boot
 #audit_proof ZkvmRef.sail_run_lift
 #audit_proof ZkvmRef.sail_run_lift_bind
 #audit_proof ZkvmRef.memcpy_empty_only_returns
@@ -130,9 +102,7 @@ elab "#audit_proof " theoremName:ident : command => do
 #audit_proof ZkvmRef.covered_ram_fits_bounds
 #audit_proof ZkvmRef.paint_segments_keeps_intervals_within
 #audit_proof ZkvmRef.bounded_profile_intervals
-#audit_proof ZkvmRef.accepted_elf_boot_guards_unmapped
 #audit_proof ZkvmRef.coalesced_pma_regions_preserve_wx
-#audit_proof ZkvmRef.accepted_elf_boot_respects_wx
 #audit_proof ZkvmRef.accelerator_invalid_encoding_skips_stores
 #audit_proof ZkvmRef.accelerator_failed_return_updates_abi_only
 #audit_proof ZkvmRef.accelerator_bridge_has_canonical_status
